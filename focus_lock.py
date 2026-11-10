@@ -1,8 +1,17 @@
 """
-Focus Lock v4 - a study timer for Windows and macOS that is hard to escape.
+Focus Lock v5 - a study timer for Windows and macOS that is hard to escape.
 
 Run:   python focus_lock.py          (Windows, Python 3.8+, no extra installs)
        python3 focus_lock.py         (macOS 12+, Python from python.org - see MAC below)
+       Settings > "Add to Desktop" then gives you an icon to double-click.
+
+HOME SCREEN
+  The dial is the timer you are about to start: drag round it like a kitchen
+  timer, scroll or use the arrow keys for 5-minute steps, pick a preset or
+  type a number, then press Start (or Enter). Next to it: today's focus
+  against your daily goal, the last 7 days and your streak, and the session
+  options. Study mode's set-up (Chrome tab, Allowed apps) and Settings (daily
+  goal, Spotify, sounds, Desktop shortcut) each have their own page.
 
 TWO MODES
   Full lock   Black screen + clock-style timer on EVERY monitor. Nothing else
@@ -42,10 +51,10 @@ CHROME TAB LOCK (Study mode)
        - the tab's address can't be changed (you get bounced straight back),
        - you can't switch to any other tab or Chrome window,
        - closing the tab (or Chrome's last window) just reopens it.
-  This needs a small companion extension. Click "Install extension" once in
-  the app - it writes the extension files and walks you through it. The
-  extension must be allowed in Incognito, otherwise a private window would be
-  a way around the lock. The start screen shows whether it is connected.
+  This needs a small companion extension. Click "Install extension" once on
+  the Chrome tab page - it writes the extension files and walks you through
+  it. The extension must be allowed in Incognito, otherwise a private window
+  would be a way around the lock. The page shows whether it is connected.
 
 MAC
   Use Python from python.org (Apple's built-in python3 has an outdated Tk).
@@ -90,6 +99,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 IS_WINDOWS = sys.platform == "win32"
 IS_MAC = sys.platform == "darwin"
 APP_TITLE = "Focus Lock"
+APP_VERSION = "5.0"
 
 # ---- Look & feel -----------------------------------------------------------
 BG = "#0b1120"
@@ -113,6 +123,7 @@ QUIT_PHRASE = "i am choosing to be distracted"
 PRESETS = [15, 25, 45, 60]
 BREAK_COUNTS = [0, 1, 2, 3]
 BREAK_MINUTES = [2, 3, 5, 10, 15, 20, 30]
+GOAL_MINUTES = [30, 45, 60, 90, 120, 150, 180, 240, 300, 360, 480]   # daily focus goal choices
 STREAK_MIN_SECONDS = 5 * 60      # a day counts towards the streak after 5 focused minutes
 REST_WARN_SECONDS = 30 * 60      # rest stopwatch turns amber...
 REST_BAD_SECONDS = 60 * 60       # ...then red
@@ -151,7 +162,7 @@ SOUND_DIR = os.path.join(_LOCAL, "FocusLock", "sounds")
 
 DEFAULTS = {"minutes": "25", "mode": "full", "locktab": True, "exact": True,
             "apps": [], "extra": "", "breaks": 1, "break_minutes": 5, "spotify": True,
-            "rest_pos": None}
+            "rest_pos": None, "goal_minutes": 120, "sound": True}
 
 
 def parse_exes(text):
@@ -196,6 +207,8 @@ def load_settings():
     s["breaks"] = _nearest(s.get("breaks"), BREAK_COUNTS)
     s["break_minutes"] = _nearest(s.get("break_minutes"), BREAK_MINUTES)
     s["spotify"] = bool(s.get("spotify", True))
+    s["sound"] = bool(s.get("sound", True))
+    s["goal_minutes"] = _nearest(s.get("goal_minutes"), GOAL_MINUTES)
     return s
 
 
@@ -253,11 +266,11 @@ class Stats:
         d = datetime.date.today()
         return sum(self.on(d - datetime.timedelta(days=i)) for i in range(7))
 
-    def last7(self):
-        """Booleans for the last 7 days (oldest first): did the day count?"""
+    def recent(self, n=7):
+        """[(date, focus seconds)] for the last n days, oldest first, today last."""
         d = datetime.date.today()
-        return [self.on(d - datetime.timedelta(days=i)) >= STREAK_MIN_SECONDS
-                for i in range(6, -1, -1)]
+        return [(d - datetime.timedelta(days=i), self.on(d - datetime.timedelta(days=i)))
+                for i in range(n - 1, -1, -1)]
 
     def streak(self):
         d = datetime.date.today()
@@ -285,6 +298,8 @@ def fmt_duration(secs):
     m = int(secs // 60)
     if m < 60:
         return "%dm" % m
+    if m % 60 == 0:
+        return "%dh" % (m // 60)
     return "%dh %02dm" % (m // 60, m % 60)
 
 
@@ -1492,6 +1507,42 @@ def open_folder(path):
         pass
 
 
+def create_desktop_shortcut():
+    """Put a double-clickable "Focus Lock" launcher on the Desktop and return its path.
+    Raises OSError if it can't be written."""
+    script = os.path.abspath(__file__)
+    desktop = os.path.join(os.path.expanduser("~"), "Desktop")
+    if IS_WINDOWS:
+        # pythonw = no console window; ask Windows where the Desktop really is (OneDrive...)
+        exe = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+        if not os.path.isfile(exe):
+            exe = sys.executable
+        ps = ("$d=[Environment]::GetFolderPath('Desktop');"
+              "$p=Join-Path $d 'Focus Lock.lnk';"
+              "$s=(New-Object -ComObject WScript.Shell).CreateShortcut($p);"
+              "$q=[char]34;$s.TargetPath=$env:FL_EXE;$s.Arguments=$q+$env:FL_SCRIPT+$q;"
+              "$s.WorkingDirectory=(Split-Path $env:FL_SCRIPT);$s.Save();Write-Output $p")
+        try:
+            out = subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
+                env=dict(os.environ, FL_EXE=exe, FL_SCRIPT=script), capture_output=True,
+                text=True, timeout=20, creationflags=0x08000000)      # CREATE_NO_WINDOW
+            path = out.stdout.strip().splitlines()[-1] if out.stdout.strip() else ""
+            if out.returncode == 0 and os.path.isfile(path):
+                return path
+        except (OSError, subprocess.SubprocessError):
+            pass
+        path = os.path.join(desktop, "Focus Lock.bat")        # plain fallback
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            f.write('@echo off\r\nstart "" "%s" "%s"\r\n' % (exe, script))
+        return path
+    path = os.path.join(desktop, "Focus Lock.command")        # Mac: opens via Terminal
+    with open(path, "w", encoding="utf-8") as f:
+        f.write('#!/bin/bash\n"%s" "%s"\n' % (sys.executable, script))
+    os.chmod(path, 0o755)
+    return path
+
+
 def find_chrome():
     candidates = [
         os.path.join(os.environ.get("PROGRAMFILES", ""), "Google", "Chrome", "Application", "chrome.exe"),
@@ -2208,27 +2259,14 @@ class RoundButton(tk.Canvas):
         self._draw()
 
 
-class Toggle(tk.Frame):
-    """Switch + label (+ optional muted line underneath)."""
+class Switch(tk.Canvas):
+    """On/off switch bound to a BooleanVar."""
 
-    def __init__(self, parent, text, variable, sub=None, command=None):
-        bg = parent["bg"]
-        super().__init__(parent, bg=bg, cursor="hand2")
+    def __init__(self, parent, variable, command=None):
+        super().__init__(parent, width=px(38), height=px(22), bg=parent["bg"],
+                         highlightthickness=0, bd=0, cursor="hand2")
         self.var, self.command = variable, command
-        self.sw = tk.Canvas(self, width=px(38), height=px(22), bg=bg,
-                            highlightthickness=0, cursor="hand2")
-        self.sw.pack(side="left", anchor="n", pady=(px(1), 0))
-        col = tk.Frame(self, bg=bg, cursor="hand2")
-        col.pack(side="left", padx=(px(10), 0), fill="x")
-        parts = [self, self.sw, col,
-                 tk.Label(col, text=text, bg=bg, fg=FG, font=font(10), cursor="hand2")]
-        parts[-1].pack(anchor="w")
-        if sub:
-            parts.append(tk.Label(col, text=sub, bg=bg, fg=SUBTLE, font=font(9),
-                                  cursor="hand2", justify="left"))
-            parts[-1].pack(anchor="w")
-        for w in parts:
-            w.bind("<Button-1>", self.toggle)
+        self.bind("<Button-1>", self.toggle)
         watch_var(self, variable, self._draw)
         self._draw()
 
@@ -2238,15 +2276,34 @@ class Toggle(tk.Frame):
             self.command()
 
     def _draw(self):
-        c = self.sw
-        c.delete("all")
+        self.delete("all")
         w, h = px(38), px(22)
         on = bool(self.var.get())
-        round_rect(c, 0, 0, w - 1, h - 1, h / 2.0,
+        round_rect(self, 0, 0, w - 1, h - 1, h / 2.0,
                    fill=ACCENT if on else PANEL, outline=ACCENT if on else BORDER)
         d = h - px(8)
         x = w - px(4) - d if on else px(4)
-        c.create_oval(x, px(4), x + d, px(4) + d, fill="#f8fafc" if on else MUTED, outline="")
+        self.create_oval(x, px(4), x + d, px(4) + d, fill="#f8fafc" if on else MUTED, outline="")
+
+
+class Toggle(tk.Frame):
+    """Switch + label (+ optional muted line underneath); the whole row is clickable."""
+
+    def __init__(self, parent, text, variable, sub=None, command=None):
+        bg = parent["bg"]
+        super().__init__(parent, bg=bg, cursor="hand2")
+        self.sw = Switch(self, variable, command)
+        self.sw.pack(side="left", anchor="n", pady=(px(1), 0))
+        col = tk.Frame(self, bg=bg, cursor="hand2")
+        col.pack(side="left", padx=(px(12), 0), fill="x")
+        parts = [self, col, tk.Label(col, text=text, bg=bg, fg=FG, font=font(10), cursor="hand2")]
+        parts[-1].pack(anchor="w")
+        if sub:
+            parts.append(tk.Label(col, text=sub, bg=bg, fg=SUBTLE, font=font(9),
+                                  cursor="hand2", justify="left"))
+            parts[-1].pack(anchor="w")
+        for w in parts:
+            w.bind("<Button-1>", self.sw.toggle)
 
 
 class Segmented(tk.Canvas):
@@ -2424,37 +2481,176 @@ class RoundEntry(tk.Canvas):
         self.entry.focus_force()
 
 
-class StatCard(tk.Canvas):
-    def __init__(self, parent, width, height, title, value, sub, dots=None, color=ACCENT):
+class Card(tk.Canvas):
+    """Rounded panel. Put widgets in .body; the card grows to fit them."""
+
+    def __init__(self, parent, width, pad=18, pady=None, fill=SURFACE, min_height=0):
+        super().__init__(parent, width=width, height=max(10, min_height), bg=parent["bg"],
+                         highlightthickness=0, bd=0)
+        self.w, self.fill, self.min_height = width, fill, min_height
+        self.padx, self.pady = px(pad), px(pad if pady is None else pady)
+        self.body = tk.Frame(self, bg=fill)
+        self.create_window(self.padx, self.pady, window=self.body, anchor="nw",
+                           width=width - 2 * self.padx)
+        self.body.bind("<Configure>", lambda e: self.fit())
+        self.fit()
+
+    def fit(self):
+        h = max(self.min_height, self.body.winfo_reqheight() + 2 * self.pady)
+        self.configure(height=h)
+        self.delete("panel")
+        round_rect(self, 1, 1, self.w - 2, h - 2, px(18), fill=self.fill, outline=BORDER,
+                   tags="panel")
+        self.tag_lower("panel")
+
+
+def divider(parent):
+    tk.Frame(parent, bg=BORDER, height=1).pack(fill="x")
+
+
+def setting_row(parent, title, sub=None, pady=11):
+    """Title (+ muted line) on the left; returns the frame to put a control in on the right."""
+    row = tk.Frame(parent, bg=parent["bg"])
+    row.pack(fill="x", pady=px(pady))
+    left = tk.Frame(row, bg=parent["bg"])
+    left.pack(side="left")
+    label(left, title, 10).pack(anchor="w")
+    if sub:
+        label(left, sub, 9, SUBTLE, justify="left").pack(anchor="w")
+    right = tk.Frame(row, bg=parent["bg"])
+    right.pack(side="right")
+    return right
+
+
+class NavRow(tk.Frame):
+    """List row that opens another page: title, a short summary, a chevron."""
+
+    def __init__(self, parent, title, command):
+        self.base = parent["bg"]
+        super().__init__(parent, bg=self.base, cursor="hand2")
+        self.command = command
+        self.title = label(self, title, 10)
+        self.title.pack(side="left", pady=px(11))
+        self.chev = tk.Canvas(self, width=px(12), height=px(14), bg=self.base,
+                              highlightthickness=0, cursor="hand2")
+        self.chev.pack(side="right")
+        self.summary = label(self, "", 9, MUTED)
+        self.summary.pack(side="right", padx=(px(6), px(8)))
+        self.dot = tk.Canvas(self, width=px(8), height=px(8), bg=self.base,
+                             highlightthickness=0, cursor="hand2")
+        self.dot.pack(side="right")
+        self._parts = (self, self.title, self.chev, self.summary, self.dot)
+        for w in self._parts:
+            w.configure(cursor="hand2")
+            w.bind("<Button-1>", lambda e: self.command())
+            w.bind("<Enter>", lambda e: self._hover(True))
+            w.bind("<Leave>", lambda e: self._hover(False))
+        self._hover(False)
+
+    def _hover(self, on):
+        self.title.configure(fg=ACCENT_HI if on else FG)
+        self.chev.delete("all")
+        x, y, a = px(4), px(7), px(4)
+        self.chev.create_line(x, y - a, x + a, y, x, y + a, fill=ACCENT_HI if on else SUBTLE,
+                              width=max(1.5, px(1.6)), capstyle="round", joinstyle="round")
+
+    def set(self, summary, color=MUTED, dot=None):
+        self.summary.configure(text=summary, fg=color)
+        self.dot.delete("all")
+        if dot:
+            d = px(8)
+            self.dot.create_oval(0, 0, d - 1, d - 1, fill=dot, outline="")
+
+
+class TodayCard(tk.Canvas):
+    """Today's focus against the daily goal, the last 7 days as bars, and the streak."""
+
+    def __init__(self, parent, width, stats, goal_secs):
+        height = px(220)
         super().__init__(parent, width=width, height=height, bg=parent["bg"],
                          highlightthickness=0, bd=0)
-        w, h, p = width, height, px(16)
-        round_rect(self, 1, 1, w - 2, h - 2, px(16), fill=SURFACE, outline=BORDER)
-        self.create_text(p, p, anchor="nw", text=title, fill=SUBTLE, font=font(8, "bold"))
-        self.create_text(p, p + px(17), anchor="nw", text=value, fill=FG, font=font(19, "bold"))
-        self.create_text(p, h - p + px(2), anchor="sw", text=sub, fill=MUTED, font=font(9))
-        if dots:
-            d, gap = px(8), px(4)
-            x = w - p - len(dots) * d - (len(dots) - 1) * gap
-            y = p + px(2)
-            for i, on in enumerate(dots):
-                last = i == len(dots) - 1
-                self.create_oval(x, y, x + d, y + d, fill=color if on else "#334155",
-                                 outline=FG if last and not on else (color if on else "#334155"))
-                x += d + gap
+        w, h, p = width, height, px(18)
+        round_rect(self, 1, 1, w - 2, h - 2, px(18), fill=SURFACE, outline=BORDER)
+        today, streak = stats.today(), stats.streak()
+        done = today >= goal_secs
+
+        # header: label + streak pill
+        self.create_text(p, p + px(1), anchor="nw", text="TODAY", fill=SUBTLE, font=font(8, "bold"))
+        f_pill = bold(8)
+        text = "%d-day streak" % streak if streak else "No streak yet"
+        counted = today >= STREAK_MIN_SECONDS
+        tw = f_pill.measure(text)
+        ph, pw = px(22), tw + px(30)
+        x2, y1 = w - p, p - px(4)
+        round_rect(self, x2 - pw, y1, x2, y1 + ph, ph / 2.0, fill=PANEL, outline=PANEL)
+        d = px(7)
+        self.create_oval(x2 - pw + px(9), y1 + ph / 2.0 - d / 2.0, x2 - pw + px(9) + d,
+                         y1 + ph / 2.0 + d / 2.0, fill=GOOD if counted else "", outline=GOOD if
+                         counted or streak else SUBTLE)
+        self.create_text(x2 - px(10), y1 + ph / 2.0, anchor="e", text=text, font=f_pill,
+                         fill=FG if streak else MUTED)
+
+        # the number, the goal, the bar
+        f_big = bold(22)
+        y = p + px(20)
+        self.create_text(p, y, anchor="nw", text=fmt_duration(today), fill=FG, font=f_big)
+        self.create_text(p + f_big.measure(fmt_duration(today)) + px(8),
+                         y + f_big.metrics("ascent") - px(1), anchor="sw", font=font(10),
+                         text="Goal reached" if done else "of %s goal" % fmt_duration(goal_secs),
+                         fill=GOOD if done else MUTED)
+        y += f_big.metrics("linespace") + px(8)
+        bh = px(6)
+        round_rect(self, p, y, w - p, y + bh, bh / 2.0, fill=PANEL, outline=PANEL)
+        frac = min(1.0, today / float(goal_secs)) if goal_secs else 0.0
+        if frac > 0.01:
+            fill = GOOD if done else ACCENT
+            round_rect(self, p, y, p + max(bh, (w - 2 * p) * frac), y + bh, bh / 2.0,
+                       fill=fill, outline=fill)
+
+        # last 7 days
+        days = stats.recent(7)
+        top, base = y + bh + px(16), h - p - px(35)
+        scale = max([goal_secs] + [v for _d, v in days]) or 1.0
+        gy = base - (base - top) * goal_secs / scale
+        self.create_line(p, gy, w - p, gy, fill=BORDER, dash=(2, 4))
+        slot = (w - 2 * p) / 7.0
+        bw = min(px(30), slot * 0.56)
+        for i, (day, v) in enumerate(days):
+            cx = p + slot * (i + 0.5)
+            is_today = i == len(days) - 1
+            if v >= goal_secs:
+                col = GOOD
+            else:
+                col = ACCENT if is_today else mix(ACCENT, SURFACE, 0.55)
+            bar = max(px(3), (base - top) * v / scale)
+            if v <= 0:
+                col = PANEL
+            round_rect(self, cx - bw / 2, base - bar, cx + bw / 2, base, px(4), fill=col, outline=col)
+            self.create_text(cx, base + px(11), text="MTWTFSS"[day.weekday()],
+                             fill=FG if is_today else SUBTLE, font=font(8, "bold" if is_today
+                                                                         else "normal"))
+
+        # footer
+        best = stats.best_streak()
+        self.create_text(p, h - p + px(3), anchor="sw", fill=MUTED, font=font(9),
+                         text="%s this week" % fmt_duration(stats.week()))
+        self.create_text(w - p, h - p + px(3), anchor="se", fill=SUBTLE, font=font(9),
+                         text="Best streak: %s" % plural(best, "day") if best
+                         else "Focus 5 min a day to start a streak")
 
 
 class CheckList(tk.Frame):
     """Scrollable list of apps with rounded check boxes."""
 
-    def __init__(self, parent, width, height):
+    def __init__(self, parent, width, height, fill=SURFACE, on_change=None):
         bg = parent["bg"]
         super().__init__(parent, bg=bg)
+        self.fill, self.on_change = fill, on_change
         self.box = tk.Canvas(self, width=width, height=height, bg=bg, highlightthickness=0, bd=0)
         self.box.pack(fill="x")
-        self.view = tk.Canvas(self.box, bg=SURFACE, highlightthickness=0, bd=0,
+        self.view = tk.Canvas(self.box, bg=fill, highlightthickness=0, bd=0,
                               yscrollincrement=px(16))
-        self.rows = tk.Frame(self.view, bg=SURFACE)
+        self.rows = tk.Frame(self.view, bg=fill)
         self._rows_win = self.view.create_window(0, 0, window=self.rows, anchor="nw")
         self._view_win = self.box.create_window(px(5), px(6), window=self.view, anchor="nw")
         self.box.bind("<Configure>", lambda e: self._layout())
@@ -2472,7 +2668,7 @@ class CheckList(tk.Frame):
     def _layout(self):
         w, h = self.box.winfo_width(), self.box.winfo_height()
         self.box.delete("frame")
-        round_rect(self.box, 1, 1, w - 2, h - 2, px(14), fill=SURFACE, outline=BORDER, tags="frame")
+        round_rect(self.box, 1, 1, w - 2, h - 2, px(14), fill=self.fill, outline=BORDER, tags="frame")
         self.box.tag_lower("frame")
         self.vw, self.vh = max(10, w - px(5) - px(14)), max(10, h - px(12))
         self.box.itemconfig(self._view_win, width=self.vw, height=self.vh)
@@ -2532,7 +2728,7 @@ class CheckList(tk.Frame):
             w.destroy()
         self.vars = {}
         if not items:
-            tk.Label(self.rows, text="No other apps are open right now.", bg=SURFACE,
+            tk.Label(self.rows, text="No other apps are open right now.", bg=self.fill,
                      fg=SUBTLE, font=font(9)).pack(anchor="w", padx=px(10), pady=px(10))
         for exe, title, checked in items:
             var = tk.BooleanVar(value=checked)
@@ -2545,14 +2741,15 @@ class CheckList(tk.Frame):
         return sorted(exe for exe, v in self.vars.items() if v.get())
 
     def _row(self, exe, title, var):
-        row = tk.Frame(self.rows, bg=SURFACE, cursor="hand2")
+        base = self.fill
+        row = tk.Frame(self.rows, bg=base, cursor="hand2")
         row.pack(fill="x")
         s = px(18)
-        chk = tk.Canvas(row, width=s, height=s, bg=SURFACE, highlightthickness=0, cursor="hand2")
-        chk.pack(side="left", padx=(px(10), px(10)), pady=px(6))
-        name = tk.Label(row, text=exe, bg=SURFACE, fg=FG, font=font(10), cursor="hand2")
+        chk = tk.Canvas(row, width=s, height=s, bg=base, highlightthickness=0, cursor="hand2")
+        chk.pack(side="left", padx=(px(10), px(10)), pady=px(7))
+        name = tk.Label(row, text=exe, bg=base, fg=FG, font=font(10), cursor="hand2")
         name.pack(side="left")
-        sub = tk.Label(row, text=title[:38], bg=SURFACE, fg=SUBTLE, font=font(9),
+        sub = tk.Label(row, text=title[:60], bg=base, fg=SUBTLE, font=font(9),
                        anchor="w", cursor="hand2")
         sub.pack(side="left", padx=(px(8), px(4)), fill="x", expand=True)
         parts = (row, chk, name, sub)
@@ -2569,10 +2766,12 @@ class CheckList(tk.Frame):
         def toggle(_e=None):
             var.set(not var.get())
             draw()
+            if self.on_change:
+                self.on_change()
 
         def hover(on):
             for w in parts:
-                w.configure(bg=PANEL if on else SURFACE)
+                w.configure(bg=PANEL if on else base)
 
         for w in parts:
             w.bind("<Button-1>", toggle)
@@ -2585,10 +2784,24 @@ class Ring(tk.Canvas):
     """Clock-style progress ring: tick marks, a sweeping arc, text in the middle."""
 
     def __init__(self, parent, size, thickness, color=ACCENT, ticks=60,
-                 time_px=None, sub_px=None):
+                 time_px=None, sub_px=None, on_drag=None, on_scroll=None):
         super().__init__(parent, width=size, height=size, bg=parent["bg"],
                          highlightthickness=0, bd=0)
         self.size, self.th, self.color, self.nticks = size, thickness, color, ticks
+        self.on_drag, self.on_scroll = on_drag, on_scroll
+        if on_drag:                      # drag round the dial like a kitchen timer
+            self.configure(cursor="hand2")
+            self.bind("<Button-1>", self._dragged)
+            self.bind("<B1-Motion>", self._dragged)
+        if on_scroll:
+            self.bind("<MouseWheel>", lambda e: on_scroll(1 if e.delta > 0 else -1))
+            self.bind("<Button-4>", lambda e: on_scroll(1))
+            self.bind("<Button-5>", lambda e: on_scroll(-1))
+            self._swipe = 0
+            try:     # Tk 9 on a Mac reports trackpad scrolling as its own event
+                self.bind("<TouchpadScroll>", self._swiped)
+            except tk.TclError:
+                pass
         c = self.c = size / 2.0
         outer = c - 2
         major = max(4.0, size * 0.04)
@@ -2625,6 +2838,19 @@ class Ring(tk.Canvas):
                                        font=font(-self.sub_px))
         self._lit = -1
         self._long = None
+
+    def _swiped(self, e):
+        dy = e.delta & 0xFFFF                   # %D = dx << 16 | dy, signed 16-bit pixels
+        self._swipe += dy - 0x10000 if dy >= 0x8000 else dy
+        if abs(self._swipe) >= px(24):
+            self.on_scroll(1 if self._swipe > 0 else -1)
+            self._swipe = 0
+
+    def _dragged(self, e):
+        dx, dy = e.x - self.c, self.c - e.y
+        if math.hypot(dx, dy) < self.rr * 0.5:      # the middle (the numbers) isn't the dial
+            return
+        self.on_drag((math.degrees(math.atan2(dx, dy)) % 360) / 360.0)
 
     def set_color(self, color):
         self.color = color
@@ -2983,12 +3209,6 @@ class RestOverlay(tk.Toplevel):
                     cv.create_rectangle(x, cy - s, x + px(3), cy + s, fill=ink, outline="")
 
 
-def section(parent, text, pady=(16, 7)):
-    lab = tk.Label(parent, text=text.upper(), bg=parent["bg"], fg=SUBTLE, font=font(8, "bold"))
-    lab.pack(anchor="w", pady=(px(pady[0]), px(pady[1])))
-    return lab
-
-
 def label(parent, text, size=10, color=FG, weight="normal", **kw):
     return tk.Label(parent, text=text, bg=parent["bg"], fg=color,
                     font=font(size, weight), **kw)
@@ -3082,7 +3302,8 @@ class FocusLock(tk.Tk):
         return self.gen
 
     def clear(self):
-        self.unbind("<Return>")
+        for key in ("<Return>", "<Escape>", "<Up>", "<Down>"):
+            self.unbind(key)
         self.ring = None
         self.spotify_card = None
         for w in self.container.winfo_children():
@@ -3099,6 +3320,8 @@ class FocusLock(tk.Tk):
             return  # ignore the X button / Alt+F4 during a session
         if self.phase == "starting":
             self.cancel_start()
+        if self.phase == "setup":
+            self.collect_prefs()
         self.shutdown()
         self.destroy()
 
@@ -3195,217 +3418,379 @@ class FocusLock(tk.Tk):
             self.stats.add(secs)
 
     def chime(self, kind):
+        if not self.settings.get("sound", True):
+            return
         if IS_WINDOWS or IS_MAC:
             play_chime(kind)
         else:
             self.bell()
 
-    # ---- setup screen ------------------------------------------------------
+    # ---- home screen and its pages -----------------------------------------
+    PAGE_TITLES = {"chrome": "Chrome tab", "apps": "Allowed apps", "settings": "Settings"}
+
     def show_setup(self):
+        """The home screen, with everything set the way it was last time."""
         self.new_phase("setup")
         self.release_window()
-        self.clear()
         s = self.settings
-        W, gap = px(620), px(18)
-        colw = (W - gap) // 2
-
-        outer = tk.Frame(self.container, bg=BG, padx=px(30), pady=px(24))
-        outer.pack()
-        tk.Frame(outer, width=W, height=1, bg=BG).pack()
-
-        # Header
-        head = tk.Frame(outer, bg=BG)
-        head.pack(fill="x")
-        logo = Ring(head, px(42), px(5), ticks=0)
-        logo.set(0.7)
-        logo.pack(side="left")
-        tf = tk.Frame(head, bg=BG)
-        tf.pack(side="left", padx=(px(12), 0))
-        label(tf, APP_TITLE, 18, weight="bold").pack(anchor="w")
-        label(tf, "Pick a time. Once it starts, the only way out is the timer.",
-              9, MUTED).pack(anchor="w")
-
-        # Today / week / streak
-        today, streak = self.stats.today(), self.stats.streak()
-        cards = tk.Frame(outer, bg=BG)
-        cards.pack(fill="x", pady=(px(18), 0))
-        cw, ch = (W - 2 * px(12)) // 3, px(100)
-        if today >= STREAK_MIN_SECONDS:
-            today_sub = "Streak kept for today"
-        else:
-            today_sub = "%s more for the streak" % fmt_duration(STREAK_MIN_SECONDS - today + 59)
-        StatCard(cards, cw, ch, "TODAY'S FOCUS", fmt_duration(today), today_sub).pack(side="left")
-        StatCard(cards, cw, ch, "THIS WEEK", fmt_duration(self.stats.week()),
-                 "Last 7 days").pack(side="left", padx=px(12))
-        best = self.stats.best_streak()
-        StatCard(cards, cw, ch, "STREAK", plural(streak, "day"),
-                 "Best: %s" % plural(best, "day") if best else "Focus 5 min a day",
-                 dots=self.stats.last7(), color=GOOD).pack(side="left")
-
-        # Duration + breaks side by side
-        grid = tk.Frame(outer, bg=BG)
-        grid.pack(fill="x")
-        grid.columnconfigure(0, minsize=colw)
-        grid.columnconfigure(1, minsize=colw)
-        left = tk.Frame(grid, bg=BG)
-        left.grid(row=0, column=0, sticky="nw", padx=(0, gap))
-        right = tk.Frame(grid, bg=BG)
-        right.grid(row=0, column=1, sticky="nw")
-
-        section(left, "Duration")
-        r = tk.Frame(left, bg=BG)
-        r.pack(anchor="w")
         self.minutes_var = tk.StringVar(value=str(s["minutes"]))
-        Segmented(r, [(str(m), str(m)) for m in PRESETS], self.minutes_var,
-                  padx=11).pack(side="left")
-        RoundEntry(r, self.minutes_var, px(62), justify="center").pack(side="left", padx=(px(8), 0))
-        label(r, "min", 10, MUTED).pack(side="left", padx=(px(6), 0))
-        self.spotify_var = tk.BooleanVar(value=bool(s["spotify"]))
-        Toggle(left, "Spotify controls", self.spotify_var,
-               sub="Song, skip and back next to the timer").pack(anchor="w", pady=(px(14), 0))
-
-        section(right, "Breaks")
-        r = tk.Frame(right, bg=BG)
-        r.pack(anchor="w")
+        self.mode_var = tk.StringVar(value=s["mode"] if s["mode"] in ("full", "study") else "full")
         self.breaks_var = tk.IntVar(value=s["breaks"])
         self.break_min_var = tk.IntVar(value=s["break_minutes"])
-        Stepper(r, BREAK_COUNTS, self.breaks_var,
-                lambda n: "No breaks" if n == 0 else plural(n, "break"),
-                command=self._breaks_changed).pack(side="left")
-        self.break_of = label(r, "of", 10, MUTED)
-        self.break_of.pack(side="left", padx=px(8))
-        self.break_len = Stepper(r, BREAK_MINUTES, self.break_min_var, lambda m: "%d min" % m)
-        self.break_len.pack(side="left")
-        label(right, "A break freezes the timer and unlocks everything. "
-                     "It re-locks by itself when the break ends.",
-              9, SUBTLE, wraplength=colw, justify="left").pack(anchor="w", pady=(px(6), 0))
-        self._breaks_changed()
-
-        # Mode
-        section(outer, "Mode")
-        mr = tk.Frame(outer, bg=BG)
-        mr.pack(fill="x")
-        self.mode_var = tk.StringVar(value=s["mode"] if s["mode"] in ("full", "study") else "full")
-        seg = Segmented(mr, [("full", "Full lock"), ("study", "Study mode")], self.mode_var,
-                        command=self.on_mode_change, equal=True, padx=18)
-        seg.pack(side="left")
-        self.mode_desc = label(mr, "", 9, MUTED, justify="left",
-                               wraplength=W - seg.w - px(18))
-        self.mode_desc.pack(side="left", padx=(px(16), 0))
-
-        # Study-mode options (shown only in study mode)
-        self.study_slot = tk.Frame(outer, bg=BG)
-        self.study_slot.pack(fill="x")
-        sf = self.study_frame = tk.Frame(self.study_slot, bg=BG)
-        sg = tk.Frame(sf, bg=BG)
-        sg.pack(fill="x")
-        sg.columnconfigure(0, minsize=colw)
-        sg.columnconfigure(1, minsize=colw)
-        cl = tk.Frame(sg, bg=BG)
-        cl.grid(row=0, column=0, sticky="nw", padx=(0, gap))
-        cr = tk.Frame(sg, bg=BG)
-        cr.grid(row=0, column=1, sticky="nw")
-
-        section(cl, "Chrome")
-        st = tk.Frame(cl, bg=BG)
-        st.pack(anchor="w", fill="x")
-        self.ext_dot = tk.Canvas(st, width=px(10), height=px(10), bg=BG, highlightthickness=0)
-        self.ext_dot.pack(side="left")
-        self.ext_lbl = label(st, "Checking for the extension...", 9, MUTED,
-                             wraplength=colw - px(20), justify="left")
-        self.ext_lbl.pack(side="left", padx=(px(8), 0))
-        self.ext_btns = tk.Frame(cl, bg=BG)
-        self.ext_btns.pack(anchor="w", pady=(px(8), px(4)))
-        self.ext_fix = RoundButton(self.ext_btns, "Open extension settings",
-                                   self.open_extension_page, kind="warn", size=9, padx=12, pady=5)
-        self.ext_install = RoundButton(self.ext_btns, "Install extension", self.install_extension,
-                                       kind="secondary", size=9, padx=12, pady=5)
-        self.ext_install.pack(side="left")
-
         self.locktab_var = tk.BooleanVar(value=bool(s["locktab"]))
         self.exact_var = tk.BooleanVar(value=bool(s["exact"]))
-        Toggle(cl, "Lock my current Chrome tab", self.locktab_var,
-               sub="Open your page in Chrome first").pack(anchor="w", pady=(px(8), 0))
-        Toggle(cl, "Lock its exact address", self.exact_var,
-               sub="Off: links within the same site are OK").pack(anchor="w", pady=(px(10), 0))
-
-        hr = tk.Frame(cr, bg=BG)
-        hr.pack(fill="x")
-        section(hr, "Allowed apps").pack(side="left")
-        RoundButton(hr, "Refresh", self.refresh_apps, kind="ghost", size=8,
-                    padx=10, pady=3).pack(side="right", pady=(px(10), 0))
-        self.app_list = CheckList(cr, colw, px(150))
-        self.app_list.pack(fill="x")
-        label(cr, "Other apps (%s, comma separated)" % (
-            "app names" if IS_MAC else "exe names"), 9, SUBTLE).pack(
-            anchor="w", pady=(px(8), px(4)))
         self.extra_var = tk.StringVar(value=s["extra"])
-        RoundEntry(cr, self.extra_var, colw, size=10).pack(fill="x")
+        self.spotify_var = tk.BooleanVar(value=bool(s["spotify"]))
+        self.sound_var = tk.BooleanVar(value=bool(s["sound"]))
+        self.goal_var = tk.IntVar(value=s["goal_minutes"])
+        self.ticked = set(s["apps"])            # apps allowed in Study mode
+        self._home_h = 0
+        self._ext = (SUBTLE, "Checking for the extension...", False)
+        self._status_token = object()
+        self.show_page("home")
+        self.center_on_primary()
+        self._setup_tick(self._status_token)
 
-        # Start
-        bottom = tk.Frame(outer, bg=BG)
-        bottom.pack(fill="x", pady=(px(22), 0))
-        self.start_btn = RoundButton(bottom, "Start focus", self.start, size=12, pady=11)
-        self.start_btn.pack(side="left", fill="both", expand=True)
-        rest = self.stats.rest_today()
-        RoundButton(bottom, "Rest  \u00b7  %s today" % fmt_duration(rest) if rest >= 60
-                    else "Rest stopwatch", self.start_rest, kind="secondary", size=11,
-                    pady=12).pack(side="left", fill="y", padx=(px(10), 0))
-        msg = tk.Frame(outer, bg=BG)
-        msg.pack(fill="x", pady=(px(10), 0))
-        self.msg_lbl = label(msg, "", 10, DANGER, wraplength=W - px(150), justify="left")
-        self.msg_lbl.pack(side="left", anchor="n")
-        self.side_btns = tk.Frame(msg, bg=BG)
-        self.side_btns.pack(side="right", anchor="n")
-        self.cancel_btn = RoundButton(self.side_btns, "Cancel", self.cancel_start,
-                                      kind="ghost", size=9, padx=12, pady=5)
+    def collect_prefs(self):
+        """Remember what is set on the home screen and its pages."""
+        self.settings.update({
+            "minutes": self.minutes_var.get().strip(), "mode": self.mode_var.get(),
+            "locktab": bool(self.locktab_var.get()), "exact": bool(self.exact_var.get()),
+            "apps": self.selected_exes(), "extra": self.extra_var.get().strip(),
+            "breaks": self.breaks_var.get(), "break_minutes": self.break_min_var.get(),
+            "spotify": bool(self.spotify_var.get()), "sound": bool(self.sound_var.get()),
+            "goal_minutes": self.goal_var.get()})
+        save_settings(self.settings)
+
+    def show_page(self, page):
+        if self.phase != "setup":
+            return                          # e.g. waiting for Chrome to lock the tab
+        self.collect_prefs()
+        self.page = page
+        self.clear()
+        self._page_refresh = None
+        outer = tk.Frame(self.container, bg=BG, padx=px(28), pady=px(20))
+        outer.pack()
+
+        bar = tk.Frame(outer, bg=BG)
+        bar.pack(fill="x")
+        if page == "home":
+            logo = Ring(bar, px(30), px(4), ticks=0)
+            logo.set(0.7)
+            logo.pack(side="left")
+            label(bar, APP_TITLE, 15, weight="bold").pack(side="left", padx=(px(10), 0))
+            RoundButton(bar, "Settings", lambda: self.show_page("settings"), kind="ghost",
+                        size=9, padx=14, pady=6).pack(side="right")
+        else:
+            RoundButton(bar, "‹  Back", lambda: self.show_page("home"), kind="secondary",
+                        size=9, padx=14, pady=6).pack(side="left")
+            label(bar, self.PAGE_TITLES[page], 15, weight="bold").pack(side="left",
+                                                                        padx=(px(14), 0))
+            self.bind("<Escape>", lambda e: self.show_page("home"))
+
+        holder = tk.Frame(outer, bg=BG)
+        holder.pack(pady=(px(14), 0))
+        # keeps every page as tall as the home screen, so the window never jumps
+        tk.Frame(holder, bg=BG, width=1, height=self._home_h).pack(side="left")
+        body = tk.Frame(holder, bg=BG)
+        body.pack(side="left", anchor="n")
+        getattr(self, "_page_" + page)(body)
+        if page == "home":
+            self.update_idletasks()
+            self._home_h = body.winfo_reqheight()
+        self._refresh_setup()
+
+    HOME_LEFT, HOME_RIGHT, HOME_GAP = 340, 440, 20
+
+    @property
+    def page_width(self):
+        return px(self.HOME_LEFT + self.HOME_GAP + self.HOME_RIGHT)
+
+    def _page_home(self, body):
+        # ---- left: the timer you are about to start
+        right_w = px(self.HOME_RIGHT)
+        right = tk.Frame(body, bg=BG)
+        right.grid(row=0, column=1, sticky="n", padx=(px(self.HOME_GAP), 0))
+
+        TodayCard(right, right_w, self.stats, self.goal_var.get() * 60).pack()
+
+        sess = Card(right, right_w, pad=18, pady=5)
+        sess.pack(pady=(px(12), 0))
+        sb = sess.body
+        Segmented(setting_row(sb, "Mode", pady=9),
+                  [("full", "Full lock"), ("study", "Study mode")], self.mode_var,
+                  command=self.on_mode_change, size=9, padx=14, pady=7, equal=True).pack()
+        divider(sb)
+        r = setting_row(sb, "Breaks", pady=9)
+        Stepper(r, BREAK_COUNTS, self.breaks_var,
+                lambda n: "No breaks" if n == 0 else plural(n, "break"),
+                command=self._breaks_changed, size=9).pack(side="left")
+        self.break_of = label(r, "×", 10, MUTED)
+        self.break_of.pack(side="left", padx=px(7))
+        self.break_len = Stepper(r, BREAK_MINUTES, self.break_min_var, lambda m: "%d min" % m,
+                                 size=9)
+        self.break_len.pack(side="left")
+        self._breaks_changed()
+        divider(sb)
+        # Study mode: where its two set-up pages are; Full lock: a line about what it does
+        self.mode_area = tk.Frame(sb, bg=SURFACE, height=px(88))
+        self.mode_area.pack(fill="x")
+        self.mode_area.pack_propagate(False)
+
+        rest = Card(right, right_w, pad=18, pady=3)
+        rest.pack(pady=(px(12), 0))
+        rested = self.stats.rest_today()
+        RoundButton(setting_row(rest.body, "Rest stopwatch",
+                                "%s of rest today" % fmt_duration(rested) if rested >= 60
+                                else "Counts your time off, floating on top"),
+                    "Start", self.start_rest, kind="secondary", size=9, padx=16,
+                    pady=6).pack()
+
+        self.update_idletasks()
+        hero = Card(body, px(self.HOME_LEFT), pad=20, pady=18,
+                    min_height=right.winfo_reqheight())
+        hero.grid(row=0, column=0, sticky="n")
+        hb = hero.body
+        self.home_ring = Ring(hb, px(292), px(11), ticks=60, sub_px=px(13),
+                              on_drag=self._ring_dragged, on_scroll=self._ring_scrolled)
+        self.home_ring.pack(pady=(px(2), px(14)))
+        watch_var(self.home_ring, self.minutes_var, self._update_hero)
+        r = tk.Frame(hb, bg=SURFACE)
+        r.pack()
+        Segmented(r, [(str(m), str(m)) for m in PRESETS], self.minutes_var, size=9,
+                  padx=11, pady=7).pack(side="left")
+        RoundEntry(r, self.minutes_var, px(58), size=10, justify="center").pack(
+            side="left", padx=(px(8), 0))
+        label(r, "min", 9, MUTED).pack(side="left", padx=(px(6), 0))
+        self.start_btn = RoundButton(hb, "Start focus", self.start, size=13, pady=13)
+        self.start_btn.pack(fill="x", pady=(px(16), 0))
+        foot = tk.Frame(hb, bg=SURFACE, height=px(56))
+        foot.pack(fill="x", pady=(px(8), 0))
+        foot.pack_propagate(False)
+        self.cancel_btn = RoundButton(foot, "Cancel", self.cancel_start, kind="ghost",
+                                      size=9, padx=12, pady=4)
+        self.msg_lbl = label(foot, "", 9, DANGER, justify="center",
+                             wraplength=px(self.HOME_LEFT - 44))
+        self.msg_lbl.pack(side="top")
+        self.set_message("Drag the dial or pick a time.", SUBTLE)
 
         self.bind("<Return>", lambda e: self.start() if self.phase == "setup" else None)
-        self.on_mode_change(resize=False)
-        self.refresh_apps()
-        self._status_token = object()
-        self.update_ext_status(self._status_token)
-        self.center_on_primary()
+        for key, step in (("<Up>", 1), ("<Down>", -1)):
+            self.bind(key, lambda e, d=step: self._ring_scrolled(d)
+                      if self.page == "home" and self.phase == "setup" else None)
+        self._update_hero()
+        self.on_mode_change()
+
+    # -- the dial
+    def _minutes(self):
+        """The duration typed on the home screen, or None if it isn't a usable number."""
+        try:
+            minutes = float(self.minutes_var.get())
+        except ValueError:
+            return None
+        return minutes if 0.1 <= minutes <= 600 else None
+
+    def _update_hero(self):
+        minutes = self._minutes()
+        if minutes is None:
+            self.home_ring.set(0, "--:--", "1 to 600 minutes", top="FOCUS")
+            return
+        ends = time.strftime("%H:%M", time.localtime(time.time() + minutes * 60))
+        self.home_ring.set(min(1.0, minutes / 60.0), fmt_clock(minutes * 60),
+                           "ends at %s" % ends, top="FOCUS")
+
+    def _ring_dragged(self, frac):
+        self.minutes_var.set(str(int(round(frac * 60)) or 60))      # 1-60, like a kitchen timer
+
+    def _ring_scrolled(self, direction):
+        """Scroll wheel / arrow keys: on to the next (or back to the previous) 5 minutes."""
+        cur = self._minutes() or 25
+        if direction > 0:
+            new = (math.floor(cur / 5) + 1) * 5
+        else:
+            new = (math.ceil(cur / 5) - 1) * 5
+        self.minutes_var.set(str(int(max(5, min(600, new)))))
 
     def _breaks_changed(self):
         on = self.breaks_var.get() > 0
         self.break_len.set_enabled(on)
         self.break_of.configure(fg=MUTED if on else SUBTLE)
 
-    def on_mode_change(self, resize=True):
-        study = self.mode_var.get() == "study"
-        if study:
-            self.study_frame.pack(fill="x")
-            self.mode_desc.configure(text="Only the apps you allow stay usable, and Chrome can "
-                                          "be locked to one tab. Alt+Tab still works.")
+    def on_mode_change(self):
+        """Fill the bottom of the session card for the chosen mode."""
+        if getattr(self, "page", "") != "home":
+            return
+        for w in self.mode_area.winfo_children():
+            w.destroy()
+        self.chrome_row = self.apps_row = None
+        if self.mode_var.get() == "study":
+            self.chrome_row = NavRow(self.mode_area, "Chrome tab",
+                                     lambda: self.show_page("chrome"))
+            self.chrome_row.pack(fill="x")
+            divider(self.mode_area)
+            self.apps_row = NavRow(self.mode_area, "Allowed apps", lambda: self.show_page("apps"))
+            self.apps_row.pack(fill="x")
         else:
-            self.study_frame.pack_forget()
-            self.mode_desc.configure(text="Black screen with the timer on every monitor. "
-                                          "Nothing else is usable until it ends.")
-        if resize:
-            self.geometry("")
-            self.update_idletasks()
-            _x, py_, _w, ph = self.primary_monitor()
-            if self.winfo_rooty() + self.winfo_reqheight() > py_ + ph - px(40):
-                self.center_on_primary()
+            label(self.mode_area, "Black screen with the timer on every monitor.\n"
+                                  "Nothing else is usable until it ends.", 9, MUTED,
+                  justify="left").pack(anchor="w", expand=True)
+        self._refresh_setup()
 
-    def set_message(self, text, color=DANGER):
-        self.msg_lbl.configure(text=text, fg=color)
+    def _refresh_home(self):
+        if self.chrome_row is not None:
+            color, _text, _fix = self._ext
+            if not self.locktab_var.get():
+                self.chrome_row.set("Not locked", SUBTLE)
+            elif color == GOOD:
+                self.chrome_row.set("Locks the tab you have open", MUTED, dot=GOOD)
+            elif color == SUBTLE:
+                self.chrome_row.set("Extension not connected", MUTED, dot=WARN)
+            else:
+                self.chrome_row.set("Needs attention", WARN, dot=color)
+            names = [n[:-4] if n.endswith(".exe") else n for n in
+                     self.selected_exes() + sorted(parse_exes(self.extra_var.get()))]
+            names = sorted(set(names))
+            if not names:
+                self.apps_row.set("None", SUBTLE)
+            else:
+                more = len(names) - 2
+                self.apps_row.set(", ".join(names[:2]) + (" +%d" % more if more > 0 else ""))
+        if int(time.time()) % 10 == 0:
+            self._update_hero()                 # keep "ends at" honest while the app sits open
+
+    # -- Chrome tab page
+    def _page_chrome(self, body):
+        W = self.page_width
+        label(body, "In Study mode, Chrome can be pinned to the page you are studying: no new "
+                    "tabs or windows, no switching tabs, and closing the tab just reopens it.",
+              10, MUTED, wraplength=W, justify="left").pack(anchor="w", pady=(0, px(14)))
+        card = Card(body, W, pad=20, pady=8)
+        card.pack()
+        b = card.body
+        Toggle(b, "Lock my current Chrome tab", self.locktab_var,
+               sub="Open your study page in Chrome first, then press Start").pack(
+            anchor="w", pady=px(11))
+        divider(b)
+        Toggle(b, "Lock its exact address", self.exact_var,
+               sub="Off: links within the same site are still OK").pack(anchor="w", pady=px(11))
+
+        card = Card(body, W, pad=20, pady=8)
+        card.pack(pady=(px(12), 0))
+        b = card.body
+        btns = setting_row(b, "Focus Lock extension", "Chrome needs it for the tab lock")
+        self.ext_fix = RoundButton(btns, "Open extension settings", self.open_extension_page,
+                                   kind="warn", size=9, padx=14, pady=6)
+        self.ext_install = RoundButton(btns, "Install extension", self.install_extension,
+                                       kind="secondary", size=9, padx=14, pady=6)
+        self.ext_install.pack(side="left")
+        divider(b)
+        st = tk.Frame(b, bg=SURFACE)
+        st.pack(fill="x", pady=px(12))
+        self.ext_dot = tk.Canvas(st, width=px(10), height=px(10), bg=SURFACE, highlightthickness=0)
+        self.ext_dot.pack(side="left")
+        self.ext_lbl = label(st, "", 10, MUTED, wraplength=W - px(80), justify="left")
+        self.ext_lbl.pack(side="left", padx=(px(10), 0))
+        self._page_refresh = self._refresh_chrome
+
+    def _refresh_chrome(self):
+        color, text, fixable = self._ext
+        d = px(10)
+        self.ext_dot.delete("all")
+        self.ext_dot.create_oval(1, 1, d - 1, d - 1, fill=color, outline="")
+        self.ext_lbl.configure(text=text, fg=FG if color == GOOD else MUTED)
+        if fixable and not self.ext_fix.winfo_manager():
+            self.ext_fix.pack(side="left", padx=(0, px(8)), before=self.ext_install)
+        elif not fixable and self.ext_fix.winfo_manager():
+            self.ext_fix.pack_forget()
+
+    # -- Allowed apps page
+    def _page_apps(self, body):
+        W = self.page_width
+        label(body, "In Study mode only the apps ticked here stay usable. Everything else is "
+                    "%s the moment it appears." % ("hidden" if IS_MAC else "minimised"),
+              10, MUTED, wraplength=W, justify="left").pack(anchor="w", pady=(0, px(14)))
+        card = Card(body, W, pad=20, pady=14)
+        card.pack()
+        b = card.body
+        head = tk.Frame(b, bg=SURFACE)
+        head.pack(fill="x")
+        label(head, "OPEN RIGHT NOW", 8, SUBTLE, "bold").pack(side="left")
+        RoundButton(head, "Refresh", self.refresh_apps, kind="ghost", size=8, padx=10,
+                    pady=3).pack(side="right")
+        self.app_list = CheckList(b, W - 2 * px(20), px(236), fill=BG,
+                                  on_change=self._ticks_changed)
+        self.app_list.pack(pady=(px(8), px(14)))
+        label(b, "OTHER APPS", 8, SUBTLE, "bold").pack(anchor="w")
+        RoundEntry(b, self.extra_var, W - 2 * px(20), size=10).pack(pady=(px(8), px(4)))
+        label(b, 'Names as Finder shows them, separated by commas - e.g. "Notion, Preview"'
+              if IS_MAC else 'Program names separated by commas - e.g. "notepad, winword"',
+              9, SUBTLE).pack(anchor="w")
+        self.refresh_apps()
+
+    def _ticks_changed(self):
+        self.ticked = set(self.app_list.checked())
 
     def selected_exes(self):
-        return self.app_list.checked()
+        return sorted(self.ticked)
 
     def refresh_apps(self):
-        ticked = set(self.app_list.checked()) if self.app_list.vars else set(self.settings["apps"])
         seen = {}
         for _h, _pid, exe, title in list_app_windows(
                 exclude_pids={os.getpid()}, include_minimized=True):
             if exe and exe not in ALWAYS_ALLOWED:
                 seen.setdefault(exe, title)
-        for exe in ticked:                      # keep ticked apps visible so they can be un-ticked
+        for exe in self.ticked:                 # keep ticked apps visible so they can be un-ticked
             seen.setdefault(exe, "not running")
-        items = [(exe, title, exe in ticked) for exe, title in sorted(seen.items())]
-        self.app_list.set_items(items)
+        self.app_list.set_items([(exe, title, exe in self.ticked)
+                                 for exe, title in sorted(seen.items())])
+
+    # -- Settings page
+    def _page_settings(self, body):
+        W = self.page_width
+        card = Card(body, W, pad=20, pady=6)
+        card.pack()
+        b = card.body
+        Stepper(setting_row(b, "Daily goal", "The focus time to aim for each day"),
+                GOAL_MINUTES, self.goal_var, lambda m: fmt_duration(m * 60), size=9).pack()
+        divider(b)
+        Switch(setting_row(b, "Spotify controls",
+                           "Song, skip and back next to the timer"), self.spotify_var).pack()
+        divider(b)
+        Switch(setting_row(b, "Sounds", "A chime when a session or a break ends"),
+               self.sound_var).pack()
+
+        card = Card(body, W, pad=20, pady=6)
+        card.pack(pady=(px(12), 0))
+        b = card.body
+        self.shortcut_btn = RoundButton(
+            setting_row(b, "Desktop shortcut", "Start Focus Lock with a double-click"),
+            "Add to Desktop", self._add_shortcut, kind="secondary", size=9, padx=14, pady=6)
+        self.shortcut_btn.pack()
+        divider(b)
+        RoundButton(setting_row(b, "Your data", "Settings and focus history stay on this "
+                                                "computer"),
+                    "Open folder", lambda: open_folder(os.path.dirname(SETTINGS_FILE)),
+                    kind="secondary", size=9, padx=14, pady=6).pack()
+        self.settings_note = label(body, "Focus Lock %s" % APP_VERSION, 9, SUBTLE,
+                                   wraplength=W, justify="left")
+        self.settings_note.pack(anchor="w", pady=(px(14), 0))
+
+    def _add_shortcut(self):
+        try:
+            path = create_desktop_shortcut()
+        except OSError as e:
+            self.settings_note.configure(text="Couldn't add the shortcut: %s" % e, fg=DANGER)
+            return
+        self.shortcut_btn.set_text("Added")
+        self.shortcut_btn.set_enabled(False)
+        self.settings_note.configure(text="Added %s" % path, fg=GOOD)
+
+    def set_message(self, text, color=DANGER):
+        """The line under the Start button."""
+        try:
+            self.msg_lbl.configure(text=text, fg=color)
+        except (tk.TclError, AttributeError):
+            pass
 
     # ---- extension status --------------------------------------------------
     def ext_state(self):
@@ -3429,26 +3814,27 @@ class FocusLock(tk.Tk):
         return (self.tabsrv.connected() and version_tuple(self.tabsrv.ext.get("version") or "1.0")
                 < version_tuple(EXT_VERSION))
 
-    def update_ext_status(self, token):
+    def _setup_tick(self, token):
+        """Once a second while the home screen or one of its pages is open."""
         if token is not self._status_token or self.phase not in ("setup", "starting"):
             return
         if IS_MAC and not _spotify.asked and self.spotify_var.get():
             spotify_state()       # macOS asks "control Spotify?" now, while nothing covers it
+        self._ext = self.ext_state()
+        self._refresh_setup()
+        self.after(1000, self._setup_tick, token)
+
+    def _refresh_setup(self):
+        """Repaint whatever on the current page depends on live state."""
         try:
-            color, text, fixable = self.ext_state()
-            d = px(10)
-            self.ext_dot.delete("all")
-            self.ext_dot.create_oval(1, 1, d - 1, d - 1, fill=color, outline="")
-            self.ext_lbl.configure(text=text, fg=FG if color == GOOD else MUTED)
-            if color == GOOD and "Incognito" in self.msg_lbl.cget("text"):
-                self.set_message("")                # the user fixed it - drop the stale error
-            if fixable and not self.ext_fix.winfo_manager():
-                self.ext_fix.pack(side="left", padx=(0, px(8)), before=self.ext_install)
-            elif not fixable and self.ext_fix.winfo_manager():
-                self.ext_fix.pack_forget()
+            if self.page == "home":
+                self._refresh_home()
+                if self._ext[0] == GOOD and "Incognito" in self.msg_lbl.cget("text"):
+                    self.set_message("")            # the user fixed it - drop the stale error
+            elif self._page_refresh:
+                self._page_refresh()
         except tk.TclError:
-            return
-        self.after(1000, self.update_ext_status, token)
+            pass
 
     def open_extension_page(self):
         ext_id = self.tabsrv.ext.get("id") or ""
@@ -3502,11 +3888,8 @@ class FocusLock(tk.Tk):
     def start(self):
         if self.phase != "setup":
             return
-        try:
-            minutes = float(self.minutes_var.get())
-            if not 0.1 <= minutes <= 600:
-                raise ValueError
-        except ValueError:
+        minutes = self._minutes()
+        if minutes is None:
             self.set_message("Enter a number of minutes between 1 and 600.")
             return
 
@@ -3522,17 +3905,11 @@ class FocusLock(tk.Tk):
             allowed = set(apps) | parse_exes(extra)
             lock_tab = bool(self.locktab_var.get())
             if not allowed and not lock_tab:
-                self.set_message("Study mode needs at least one allowed app, or a locked Chrome tab.")
+                self.set_message("Study mode needs an allowed app or a locked Chrome tab. "
+                                 "Set one up in the list on the right.")
                 return
 
-        self.settings.update({"minutes": self.minutes_var.get().strip(), "mode": mode,
-                         "locktab": bool(self.locktab_var.get()),
-                         "exact": bool(self.exact_var.get()),
-                         "apps": apps, "extra": extra,
-                         "breaks": self.breaks_var.get(),
-                         "break_minutes": self.break_min_var.get(),
-                         "spotify": bool(self.spotify_var.get())})
-        save_settings(self.settings)
+        self.collect_prefs()
 
         params = {"minutes": minutes, "mode": mode, "allowed": allowed, "lock_tab": lock_tab,
                   "breaks": self.breaks_var.get(), "break_minutes": self.break_min_var.get(),
@@ -3547,16 +3924,15 @@ class FocusLock(tk.Tk):
             return
         self.port_ok = True
         if self.tabsrv.connected() and self.tabsrv.ext.get("incognito") is False:
-            self.set_message("Allow Focus Lock in Incognito first, otherwise a private window "
-                             "gets around the tab lock. Use 'Open extension settings' above, "
-                             "switch on 'Allow in Incognito', then press Start again.")
+            self.set_message("Allow Focus Lock in Incognito first, or a private window gets "
+                             "around the tab lock. Open 'Chrome tab' to fix it.")
             return
         gen = self.new_phase("starting")
         self.tabsrv.begin(self.exact_var.get())
         self.start_btn.set_enabled(False)
         self.start_btn.set_text("Locking your Chrome tab")
         self.set_message("Waiting for Chrome...", MUTED)
-        self.cancel_btn.pack(side="left", padx=(px(8), 0))
+        self.cancel_btn.pack(side="bottom")
         self.after(100, self._await_tab_lock, gen, time.monotonic(), params, 0)
 
     def _await_tab_lock(self, gen, t0, params, n):
@@ -3575,11 +3951,11 @@ class FocusLock(tk.Tk):
             return
         if time.monotonic() - t0 > 10:
             if self.tabsrv.connected():
-                why = ("Chrome didn't confirm the lock. Click the Focus Lock icon in Chrome "
-                       "and press Start again.")
+                why = ("Chrome didn't confirm the lock. Click the Focus Lock icon in "
+                       "Chrome, then press Start again.")
             else:
-                why = ("Chrome didn't respond. Make sure Chrome is open and the Focus Lock "
-                       "extension is installed (use 'Install extension').")
+                why = ("Chrome didn't respond. Make sure Chrome is open and the extension "
+                       "is installed (see 'Chrome tab').")
             self._start_failed(why)
             return
         self.start_btn.set_text("Locking your Chrome tab" + "." * (n // 4 % 4))
@@ -4055,28 +4431,47 @@ class FocusLock(tk.Tk):
 
     def show_finished(self, completed):
         self.clear()
-        outer = tk.Frame(self.container, bg=BG, padx=px(40), pady=px(34))
+        self.page = "done"
+        outer = tk.Frame(self.container, bg=BG, padx=px(28), pady=px(26))
         outer.pack()
-        tk.Frame(outer, width=px(420), height=1, bg=BG).pack()
+        W = px(480)
         focused = min(self.session_focus, self.total_seconds)
-        ring = Ring(outer, px(190), px(11), color=GOOD if completed else ACCENT, ticks=60,
-                    time_px=px(36), sub_px=px(12))
+        ring = Ring(outer, px(196), px(10), color=GOOD if completed else ACCENT, ticks=60,
+                    time_px=px(38), sub_px=px(12))
         ring.set(1.0 if completed else focused / max(1, self.total_seconds),
                  fmt_clock(focused), "focused")
         ring.pack()
         if completed:
-            label(outer, "Session complete", 22, GOOD, "bold").pack(pady=(px(18), px(4)))
-            label(outer, "Nice work. Take a short break.", 11, MUTED).pack()
+            label(outer, "Session complete", 20, GOOD, "bold").pack(pady=(px(14), px(2)))
+            label(outer, "Nice work. Take a short break.", 10, MUTED).pack()
         else:
-            label(outer, "Session ended early", 20, DANGER, "bold").pack(pady=(px(18), px(4)))
-            label(outer, "No worries. Try again when you're ready.", 11, MUTED).pack()
-        label(outer, "Today %s   ·   Streak %s" % (
-            fmt_duration(self.stats.today()), plural(self.stats.streak(), "day")),
-            10, SUBTLE).pack(pady=(px(14), px(22)))
+            label(outer, "Session ended early", 20, DANGER, "bold").pack(pady=(px(14), px(2)))
+            label(outer, "No worries. Try again when you're ready.", 10, MUTED).pack()
+
+        card = Card(outer, W, pad=8, pady=16)
+        card.pack(pady=(px(20), 0))
+        today, goal = self.stats.today(), self.settings["goal_minutes"] * 60
+        streak, best = self.stats.streak(), self.stats.best_streak()
+        tiles = (("THIS SESSION", fmt_duration(focused) if focused >= 60 else "%ds" % focused,
+                  "of %s planned" % fmt_duration(self.total_seconds)),
+                 ("TODAY", fmt_duration(today),
+                  "Goal reached" if today >= goal else "%d%% of your %s goal"
+                  % (100 * today / goal, fmt_duration(goal))),
+                 ("STREAK", plural(streak, "day"), "Best: %s" % plural(best, "day")))
+        for col, (caption, value, sub) in enumerate(tiles):
+            card.body.columnconfigure(col, weight=1, uniform="tile")
+            tile = tk.Frame(card.body, bg=SURFACE)
+            tile.grid(row=0, column=col)
+            label(tile, caption, 8, SUBTLE, "bold").pack()
+            label(tile, value, 16, FG, "bold").pack(pady=(px(4), px(2)))
+            label(tile, sub, 9, GOOD if sub == "Goal reached" else MUTED).pack()
+
         row = tk.Frame(outer, bg=BG)
-        row.pack()
-        RoundButton(row, "Another session", self.show_setup, size=11).pack(side="left", padx=px(5))
-        RoundButton(row, "Close", self.on_close, kind="secondary", size=11).pack(side="left", padx=px(5))
+        row.pack(pady=(px(20), 0))
+        RoundButton(row, "Another session", self.show_setup, size=11, padx=22,
+                    pady=10).pack(side="left", padx=px(5))
+        RoundButton(row, "Close", self.on_close, kind="secondary", size=11, padx=22,
+                    pady=10).pack(side="left", padx=px(5))
         self.bind("<Return>", lambda e: self.show_setup() if self.phase == "done" else None)
         self.center_on_primary()
 
@@ -4085,6 +4480,7 @@ class FocusLock(tk.Tk):
         """Hide the app and float a count-up stopwatch on top of everything (e.g. a game)."""
         if self.phase != "setup":
             return
+        self.collect_prefs()
         gen = self.new_phase("rest")
         self.clear()
         self.withdraw()

@@ -2,9 +2,9 @@
 local Hands = {}
 Hands.__index = Hands
 
-local SLEEVE = Color3.fromRGB(46, 130, 128)
-local GLOVE = Color3.fromRGB(70, 56, 52)
-local BAND = Color3.fromRGB(255, 168, 92)
+local SLEEVE = Color3.fromRGB(34, 34, 52)
+local GLOVE = Color3.fromRGB(64, 64, 84)
+local BAND = Color3.fromRGB(38, 208, 255)
 
 local function piece(parent, size, color)
 	local p = Instance.new("Part")
@@ -25,10 +25,12 @@ function Hands.new()
 	model.Name = "Hands"
 	local self = setmetatable({ model = model, arms = {}, phase = 0 }, Hands)
 	for _, side in { -1, 1 } do
+		local band = piece(model, Vector3.new(0.46, 0.46, 0.12), BAND)
+		band.Material = Enum.Material.Neon
 		table.insert(self.arms, {
 			side = side,
 			sleeve = piece(model, Vector3.new(0.42, 0.42, 1.5), SLEEVE),
-			band = piece(model, Vector3.new(0.46, 0.46, 0.12), BAND),
+			band = band,
 			glove = piece(model, Vector3.new(0.4, 0.3, 0.55), GLOVE),
 			offset = CFrame.new(side, -3, -1),
 		})

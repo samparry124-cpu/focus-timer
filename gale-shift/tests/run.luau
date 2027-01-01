@@ -18,7 +18,7 @@ local function flat(v)
 end
 
 -- Runs one course from checkpoint `from` with the scripted bot.
-local function runBot(level, from)
+local function runBot(level, from, noSprint)
 	local m = Motor.new(level.boxes, level.zips, level.killY)
 	local start = level.checkpoints[from]
 	m:reset(start.pos + Vector3.new(0, 0.1, 0))
@@ -73,7 +73,7 @@ local function runBot(level, from)
 			end
 		end
 		hold = math.max(hold - DT, 0)
-		input.look, input.move = look, look
+		input.look, input.move, input.sprint = look, look, not noSprint
 		input.jump = holdKey == "jump" and hold > 0
 		input.crouch = holdKey == "crouch" and hold > 0
 		m:step(DT, input)
@@ -114,6 +114,8 @@ for _, level in ipairs(Levels) do
 	if ok then
 		check("  gold is reachable, and is not a walk", t <= level.medals.gold and t > level.medals.gold * 0.7)
 		level.resume = resume
+		local walked, slow = runBot(level, 1, true)
+		check("  sprint is needed or clearly faster", not walked or slow > t + 1, if walked then string.format("%.2fs without", slow) else "impossible without")
 		for c = 2, #level.checkpoints do
 			local ok2, t2, why2, _, l2 = runBot(level, c)
 			check("  from checkpoint " .. c, ok2, if ok2 then string.format("%.2fs", t2) else why2)
@@ -153,8 +155,21 @@ local function once(t, at)
 	return t >= at and t < at + DT
 end
 
+local T = Motor.Tuning
+local function sprint()
+	return { sprint = true }
+end
 local m = sim({ floor }, 4)
-check("sprint tops out at max speed", math.abs(m:speed() - 40) < 0.01)
+check("running tops out at run speed and costs nothing", math.abs(m:speed() - T.runSpeed) < 0.01 and m.stamina == 1)
+m = sim({ floor }, 3, sprint)
+check("sprinting tops out at max speed and drains the bar", math.abs(m:speed() - T.maxSpeed) < 0.01 and m.stamina < 0.5)
+local exhausted
+m, exhausted = sim({ floor }, 6.2, sprint)
+check("an empty bar ends the sprint", exhausted.exhausted and m.exhausted and m:speed() < T.maxSpeed - 5)
+m = sim({ floor }, 12, function(t) return { sprint = t < 6 } end)
+check("the bar refills", m.stamina == 1 and not m.exhausted)
+m = sim({ floor }, 2, function() return { sprint = true, move = Vector3.new(0, 0, 0) } end)
+check("standing still with sprint held costs nothing", m.stamina == 1)
 m = sim({ floor }, 5, function(t) return if t > 3 then { move = Vector3.new(0, 0, 0) } else {} end)
 check("letting go stops the runner", m:speed() == 0 and m.state == "Ground")
 
@@ -209,6 +224,7 @@ for seed = 1, 60 do
 		mm:step(DT, {
 			look = Vector3.new(math.sin(yaw), 0, -math.cos(yaw)),
 			move = move,
+			sprint = k % 300 < 200,
 			jump = rand() < 0.7,
 			jumpPressed = rand() < 0.03,
 			crouch = k % 200 < 50,

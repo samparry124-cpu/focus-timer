@@ -46,6 +46,7 @@ local EVENTS = {
 	zip = { "ping", 0.8 },
 	updraft = { "swoosh", 0.55 },
 	dead = { "land", 0.45 },
+	exhausted = { "ping", 0.5 },
 }
 
 function Audio.event(name)

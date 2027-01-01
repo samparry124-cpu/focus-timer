@@ -8,6 +8,7 @@ local Levels = require(Shared:WaitForChild("Levels"))
 local Motor = require(Shared:WaitForChild("Motor"))
 local Audio = require(script.Parent:WaitForChild("Audio"))
 local Body = require(script.Parent:WaitForChild("Body"))
+local City = require(script.Parent:WaitForChild("City"))
 local Controls = require(script.Parent:WaitForChild("Controls"))
 local Hands = require(script.Parent:WaitForChild("Hands"))
 local Hud = require(script.Parent:WaitForChild("Hud"))
@@ -214,7 +215,7 @@ RunService:BindToRenderStep("Runner", Enum.RenderPriority.Camera.Value + 1, func
 			place()
 			look = horizontal(camera.CFrame.LookVector, look)
 		end
-		Hud.update(clock, motor:speed())
+		Hud.update(clock, motor)
 	end
 
 	local pos = previous:Lerp(motor.pos, math.clamp(lag / STEP, 0, 1))
@@ -249,6 +250,7 @@ RunService:BindToRenderStep("Runner", Enum.RenderPriority.Camera.Value + 1, func
 	camera.CFrame = view * CFrame.Angles(0, 0, cam.roll)
 	camera.Focus = CFrame.new(eye)
 	camera.FieldOfView = cam.fov
+	City.update(dt, eye, level.origin)
 	if playing then
 		hands:update(dt, camera.CFrame, motor)
 	end
@@ -260,6 +262,7 @@ local function onCharacter(character)
 end
 
 Audio.start()
+City.start()
 Controls.start()
 Hud.start(Levels, startCourse, function(on)
 	cam.sway = on
@@ -271,29 +274,6 @@ player.CharacterAdded:Connect(onCharacter)
 if player.Character then
 	task.spawn(onCharacter, player.Character)
 end
-
--- Turbines turn on each client; anchored parts moved here cost no network traffic.
-task.spawn(function()
-	local courses = workspace:WaitForChild("Courses")
-	local rotors = {}
-	local function add(d)
-		if d.Name == "Rotor" and d:IsA("Model") then
-			rotors[d] = true
-		end
-	end
-	courses.DescendantAdded:Connect(add)
-	for _, d in courses:GetDescendants() do
-		add(d)
-	end
-	RunService.Heartbeat:Connect(function(dt)
-		for rotor in rotors do
-			local nose = rotor.PrimaryPart
-			if nose and math.abs(nose.Position.X - level.origin.X) < 700 then
-				rotor:PivotTo(rotor:GetPivot() * CFrame.Angles(0, 0, (rotor:GetAttribute("Speed") or 0.6) * dt))
-			end
-		end
-	end)
-end)
 
 task.spawn(function()
 	remotes = ReplicatedStorage:WaitForChild("Remotes")

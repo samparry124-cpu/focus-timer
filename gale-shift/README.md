@@ -1,8 +1,8 @@
 # Gale Shift
 
-A first-person free-running game for Roblox. A storm is rolling in over a harbour of wind
-turbines, and you cross the rooftops against the clock: wall-runs, vaults, slides, cables
-and columns of rising air.
+A first-person free-running game for Roblox. A storm is rolling in over a neon megacity,
+and you cross the rooftops against the clock: wall-runs, vaults, slides, cables and columns
+of rising air.
 
 It is an original game, with its own setting, look and courses.
 
@@ -17,21 +17,25 @@ Security → Enable Studio Access to API Services**.
 
 | Move | Keyboard | Gamepad |
 |---|---|---|
+| Sprint (uses stamina) | Left Shift | L2 |
 | Jump, climb, wall-run, leap | Space | A |
-| Slide; tap just before a big landing to roll | Left Shift, Ctrl or C | B or L2 |
+| Slide; tap just before a big landing to roll | Left Ctrl or C | B |
 | Turn round | Q | X |
 | Last checkpoint | R | Y |
 | Restart the course | T | D-pad up |
 | Menu | M | D-pad down |
 
-Phones and tablets get on-screen buttons. Low rails are vaulted and ledges are grabbed for you.
+Phones and tablets get on-screen buttons, where sprint is a toggle. Low rails are vaulted and ledges are grabbed for you.
+
+The city is built by the game's own code from plain parts. Nothing comes from the Toolbox or the
+web, so there are no outside scripts in the place.
 
 ## Change it
 
 - `src/shared/Motor.luau`: how movement feels. Every number is in the table at the top.
 - `src/shared/Levels.luau`: the courses, medals and hints.
-- `src/server/Scenery.luau`: colours, sky, turbines and skyline.
-- `src/client/`: camera, hands, sound, controls and menus.
+- `src/server/Scenery.luau`: colours, sky, buildings and signs.
+- `src/client/`: traffic, rain, camera, hands, sound, controls and menus.
 
 Build with [Rojo](https://rojo.space), and test with [Lune](https://github.com/lune-org/lune):
 

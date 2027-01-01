@@ -8,11 +8,11 @@ local Controls = { onRespawn = nil, onRestart = nil, onMenu = nil }
 local KEYS = {
 	[Enum.KeyCode.Space] = "jump",
 	[Enum.KeyCode.ButtonA] = "jump",
-	[Enum.KeyCode.LeftShift] = "crouch",
+	[Enum.KeyCode.LeftShift] = "sprint",
+	[Enum.KeyCode.ButtonL2] = "sprint",
 	[Enum.KeyCode.LeftControl] = "crouch",
 	[Enum.KeyCode.C] = "crouch",
 	[Enum.KeyCode.ButtonB] = "crouch",
-	[Enum.KeyCode.ButtonL2] = "crouch",
 	[Enum.KeyCode.Q] = "turn",
 	[Enum.KeyCode.ButtonX] = "turn",
 	[Enum.KeyCode.R] = "respawn",
@@ -25,6 +25,7 @@ local KEYS = {
 
 local held = {} -- [action] = number of keys holding it
 local pressed = {}
+local sprintOn = false -- touch only, where sprint is a toggle
 
 local function press(action)
 	held[action] = (held[action] or 0) + 1
@@ -68,7 +69,7 @@ local function touchButtons(playerGui)
 		round.Parent = b
 		b.Parent = gui
 		b.InputBegan:Connect(function(input)
-			if input.UserInputType ~= Enum.UserInputType.Touch then
+			if input.UserInputType ~= Enum.UserInputType.Touch or action == "sprint" then
 				return
 			end
 			press(action)
@@ -81,7 +82,13 @@ local function touchButtons(playerGui)
 				end
 			end)
 		end)
+		return b
 	end
+	local run = button("SPRINT", "sprint", -140, -116, 72)
+	run.Activated:Connect(function()
+		sprintOn = not sprintOn
+		run.BackgroundColor3 = if sprintOn then Color3.fromRGB(20, 120, 150) else Color3.fromRGB(46, 40, 74)
+	end)
 	button("JUMP", "jump", -28, -36, 92)
 	button("SLIDE", "crouch", -130, -28, 76)
 	button("TURN", "turn", -32, -140, 64)
@@ -147,6 +154,7 @@ function Controls.read(look)
 	local input = {
 		look = look,
 		move = if move.Magnitude > 1 then move.Unit else move,
+		sprint = sprintOn or (held.sprint or 0) > 0,
 		jump = (held.jump or 0) > 0,
 		crouch = (held.crouch or 0) > 0,
 		jumpPressed = pressed.jump == true,

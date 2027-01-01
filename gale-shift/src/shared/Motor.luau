@@ -1,5 +1,5 @@
 -- First-person free-running controller. Call step(dt, input) at a fixed rate.
--- input = { move, look (horizontal Vector3s), jump, jumpPressed, crouch, crouchPressed, turnPressed }
+-- input = { move, look (horizontal Vector3s), sprint, jump, jumpPressed, crouch, crouchPressed, turnPressed }
 -- `pos` is the runner's feet. `events` collects names for sound, camera and animation.
 
 local World = require(script.Parent.World)
@@ -15,10 +15,17 @@ local T = {
 	coyote = 0.12,
 	jumpBuffer = 0.14,
 
-	runSpeed = 24,
-	maxSpeed = 40,
+	runSpeed = 26,
+	maxSpeed = 42, -- only while sprinting
 	launchAccel = 90,
-	sprintAccel = 8,
+	sprintAccel = 30,
+	coast = 14, -- how gently extra speed fades when the sprint ends
+
+	sprintTime = 5, -- seconds of sprint in a full stamina bar
+	restTime = 4, -- seconds to refill it
+	restDelay = 0.5,
+	recovered = 0.3, -- after running dry, sprint comes back at this level
+
 	brake = 80,
 	turnRate = 12,
 	airAccel = 45,
@@ -34,6 +41,7 @@ local T = {
 	slideBoost = 4,
 	slideFriction = 9,
 
+	wallReach = 1.9,
 	wallRunMin = 16,
 	wallRunSpeed = 31,
 	wallRunTime = 1.6,
@@ -87,6 +95,7 @@ function Motor:reset(pos)
 	self.wallNormal, self.wallSide = ZERO, 0
 	self.cling, self.clinging = 0, false
 	self.zipCooldown, self.rising = 0, false
+	self.stamina, self.exhausted, self.sprinting, self.restIn = 1, false, false, 0
 	self.events = {}
 	self.near = {}
 end
@@ -213,7 +222,7 @@ function Motor:tryWallRun(input)
 	end
 	local right = input.look:Cross(UP)
 	for _, side in { 1, -1 } do
-		local hit = World.ray(self.near, self.pos + UP * 3, right * side, T.radius + 1.3)
+		local hit = World.ray(self.near, self.pos + UP * 3, right * side, T.radius + T.wallReach)
 		if hit and math.abs(hit.normal.Y) < 0.2 and hit.box ~= self.wallBox then
 			local n = unit(flat(hit.normal))
 			local dir = unit(flat(self.vel))
@@ -336,22 +345,35 @@ function Motor:stepGround(dt, input)
 		self:tryStand()
 	end
 
-	local cap = T.maxSpeed
+	self.sprinting = input.sprint == true
+		and not self.exhausted
+		and not self.low
+		and self.stun <= 0
+		and wish:Dot(input.look) > 0.3
+	local cap, slow = if self.sprinting then T.maxSpeed else T.runSpeed, T.coast
 	if self.low then
-		cap = T.crouchSpeed
+		cap, slow = T.crouchSpeed, T.brake * 0.5
 	elseif self.stun > 0 then
-		cap = 10
+		cap, slow = 10, T.brake * 0.5
 	elseif wish:Dot(input.look) < 0.3 then
-		cap = T.runSpeed * 0.8
+		cap, slow = T.runSpeed * 0.8, T.brake * 0.5
 	end
 	if wish.Magnitude > 0.5 then
-		local align
+		local align = dir:Dot(wish)
+		if align < -0.2 and speed > 6 then
+			-- Reversing: plant the feet and stop first, so the turn stays on the spot.
+			self.vel = dir * math.max(speed - T.brake * 2 * dt, 0)
+			self:move(dt)
+			self.vel = flat(self.vel)
+			self:stick()
+			return
+		end
 		dir, align = steer(dir, wish, T.turnRate * dt)
 		if align < 0.9 then
 			speed = math.max(speed - (1 - align) * 50 * dt, 0)
 		end
 		if speed > cap then
-			speed = math.max(speed - T.brake * 0.5 * dt, cap)
+			speed = math.max(speed - slow * dt, cap)
 		else
 			local accel = if speed < T.runSpeed then T.launchAccel else T.sprintAccel
 			speed = math.min(speed + accel * dt, cap)
@@ -481,7 +503,7 @@ function Motor:stepWallRun(dt, input)
 		self:wallJump(input)
 		return
 	end
-	local hit = World.ray(self.near, self.pos + UP * 3, -n, T.radius + 1.6)
+	local hit = World.ray(self.near, self.pos + UP * 3, -n, T.radius + T.wallReach + 0.3)
 	-- The side ray can find a wall a hair before the runner is level with it.
 	local lost = not hit and self.stateTime > 0.1
 	if lost or self.stateTime > T.wallRunTime or input.move.Magnitude < 0.3 or input.crouchPressed then
@@ -573,6 +595,24 @@ function Motor:stepZip(dt)
 	end
 end
 
+function Motor:updateStamina(dt)
+	if self.sprinting then
+		self.stamina = math.max(self.stamina - dt / T.sprintTime, 0)
+		self.restIn = T.restDelay
+		if self.stamina == 0 then
+			self.exhausted = true
+			self:emit("exhausted")
+		end
+	elseif self.restIn > 0 then
+		self.restIn -= dt
+	else
+		self.stamina = math.min(self.stamina + dt / T.restTime, 1)
+		if self.stamina >= T.recovered then
+			self.exhausted = false
+		end
+	end
+end
+
 function Motor:step(dt, input)
 	if self.dead then
 		return
@@ -593,7 +633,9 @@ function Motor:step(dt, input)
 		self.turning = 0.3
 	end
 	self.near = self.world:near(self.pos + UP * 3, 10)
+	self.sprinting = false
 	self["step" .. self.state](self, dt, input)
+	self:updateStamina(dt)
 	if self.pos.Y < self.killY and not self.dead then
 		self.dead = true
 		self:emit("dead")

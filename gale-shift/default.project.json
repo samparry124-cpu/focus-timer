@@ -8,6 +8,7 @@
       "$properties": { "EnableMouseLockOption": false },
       "StarterPlayerScripts": { "Client": { "$path": "src/client" } }
     },
+    "Lighting": { "$properties": { "Technology": "Future" } },
     "Workspace": {
       "$properties": { "StreamingEnabled": false, "FallenPartsDestroyHeight": -2000 }
     }

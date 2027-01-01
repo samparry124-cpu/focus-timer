@@ -4,8 +4,15 @@
 local function builder(origin)
 	local L = { boxes = {}, zips = {}, checkpoints = {}, route = {}, origin = origin }
 
+	-- Everything added after L.widen(n) sits n studs further on, which opens a
+	-- longer gap without renumbering the rest of the course.
+	local shift = 0
+	function L.widen(n)
+		shift += n
+	end
+
 	local function at(f, x, y)
-		return origin + Vector3.new(x, y, -f)
+		return origin + Vector3.new(x, y, -(f + shift))
 	end
 	L.at = at
 
@@ -19,7 +26,7 @@ local function builder(origin)
 		})
 	end
 
-	-- Rooftop: a tower down to the sea, or a slab when `thick` is given.
+	-- Rooftop: a tower down to the street, or a slab when `thick` is given.
 	function L.deck(f0, f1, x0, x1, top, thick)
 		L.box(if thick then "slab" else "tower", f0, f1, x0, x1, if thick then top - thick else -76, top)
 	end
@@ -62,20 +69,21 @@ end
 
 local function firstLight()
 	local L = builder(Vector3.new(0, 0, 0))
-	L.name, L.blurb = "First Light", "Wake the harbour turbines. Learn every move."
-	L.medals = { gold = 20, silver = 26, bronze = 38 }
+	L.name, L.blurb = "First Light", "Over the night market. Learn every move."
+	L.medals = { gold = 18, silver = 24, bronze = 36 }
 
 	L.deck(-10, 60, -12, 12, 0)
 	L.box("guide", 32, 34, -12, 12, 0, 3)
-	L.checkpoint(0, 0, 0, "Run to build speed. Low rails are vaulted for you. JUMP at the edge.")
+	L.checkpoint(0, 0, 0, "Low rails are vaulted for you. JUMP at the edge.")
 	L.go(58, 0, "jump")
 
 	L.deck(74, 130, -12, 12, -2)
 	L.box("barrier", 95, 99, -12, 12, 1, 9)
-	L.checkpoint(82, 0, -2, "Hold SLIDE to get under the pipe.")
+	L.checkpoint(82, 0, -2, "Hold SLIDE to get under the pipe. Then SPRINT: the next gap is too wide to run.")
 	L.go(88, 0, "slide", 0.45)
 	L.go(128.5, 0, "jump")
 
+	L.widen(9) -- a sprint jump
 	L.deck(150, 190, -12, 12, -4)
 	L.checkpoint(158, 0, -4, "JUMP at the wall and keep moving into it to climb.")
 	L.go(184, 0, "jump")
@@ -105,15 +113,16 @@ end
 local function crosswind()
 	local L = builder(Vector3.new(1500, 0, 0))
 	L.name, L.blurb = "Crosswind", "Wall to wall across the exchange towers."
-	L.medals = { gold = 20, silver = 27, bronze = 40 }
+	L.medals = { gold = 19, silver = 26, bronze = 38 }
 
 	L.deck(-10, 40, -12, 12, 0)
 	L.ramp(40, 80, -12, 12, 0, -16)
 	L.deck(80, 100, -12, 12, -16)
-	L.checkpoint(0, 0, 0, "Hold SLIDE down slopes to go faster than you can run.")
+	L.checkpoint(0, 0, 0, "SPRINT, then hold SLIDE down the slope to keep the speed for free.")
 	L.go(38, 0, "slide", 1.0)
 	L.go(98, 0, "jump")
 
+	L.widen(9) -- a sprint jump
 	L.deck(122, 152, -12, 12, -18)
 	L.checkpoint(130, 0, -18, "Run one wall, leap to the other.")
 	L.go(149, 4, "jump")
@@ -125,11 +134,10 @@ local function crosswind()
 	L.deck(244, 280, -18, 18, -18)
 	L.deck(244, 265, 2, 14, -4, 2)
 	L.checkpoint(254, 0, -18, "Climb, TURN on the wall, then JUMP to the ledge behind you.")
-	L.go(262, 3)
-	L.go(273, 7, "jump")
-	L.go(281, 7, "turnjump", nil, "Climb")
-	L.go(254, 7, nil, nil, "Ground")
-	L.go(262.5, 7, "jump")
+	L.go(273, 0, "jump")
+	L.go(281, 0, "turnjump", nil, "Climb")
+	L.go(254, 6, nil, nil, "Ground")
+	L.go(262.5, 6, "jump")
 
 	L.deck(280, 320, -18, 18, 10)
 	L.checkpoint(300, 0, 10, "The route turns east.", 0, 1)
@@ -155,9 +163,10 @@ local function stormbreak()
 
 	L.deck(-20, 30, -12, 12, 0)
 	L.box("guide", 14, 15, -12, 12, 0, 3)
-	L.checkpoint(-10, 0, 0, "Keep your speed. Every gap is longer now.")
+	L.checkpoint(-10, 0, 0, "Save your stamina for the edge. These gaps need a SPRINT.")
 	L.go(28.5, 0, "jump")
 
+	L.widen(9) -- a sprint jump
 	L.deck(50, 92, -12, 12, 1)
 	L.box("barrier", 70, 74, -12, 12, 4, 12)
 	L.checkpoint(56, 0, 1, "Three walls. Don't look down.")
@@ -175,9 +184,10 @@ local function stormbreak()
 	L.go(248, 0, "jump")
 	L.box("updraft", 252, 269, -12, 12, -40, 28)
 
-	L.deck(270, 300, -12, 12, 26)
-	L.checkpoint(278, 0, 26, "Long drop: tap SLIDE just before you land to roll.")
-	L.go(299, 0)
+	L.deck(270, 318, -12, 12, 26)
+	L.checkpoint(304, 0, 26, "Long drop: tap SLIDE just before you land to roll.")
+	L.go(317, 0)
+	L.widen(18) -- the roof above is long, to catch a fast flight
 
 	L.deck(304, 350, -12, 12, 0)
 	L.go(330, 0, "roll", 0.1)
@@ -216,7 +226,7 @@ for i, level in Levels do
 end
 
 Levels.CheckpointRadius = 13
-Levels.SeaLevel = -74
+Levels.StreetLevel = -76
 
 -- True when feet at `pos` are on the marker at `target`.
 function Levels.reached(pos, target)

@@ -6,12 +6,14 @@ local GuiService = game:GetService("GuiService")
 
 local Hud = {}
 
-local INK = Color3.fromRGB(27, 22, 48)
-local PANEL = Color3.fromRGB(52, 45, 82)
-local TEXT = Color3.fromRGB(255, 242, 228)
+local INK = Color3.fromRGB(10, 10, 22)
+local PANEL = Color3.fromRGB(30, 28, 54)
+local TEXT = Color3.fromRGB(236, 242, 255)
 local DIM = Color3.fromRGB(190, 180, 212)
-local COPPER = Color3.fromRGB(255, 168, 92)
-local MINT = Color3.fromRGB(132, 240, 208)
+local COPPER = Color3.fromRGB(255, 146, 70)
+local MINT = Color3.fromRGB(96, 255, 206)
+local CYAN = Color3.fromRGB(38, 208, 255)
+local PINK = Color3.fromRGB(255, 48, 140)
 local MEDAL = {
 	gold = Color3.fromRGB(255, 208, 92),
 	silver = Color3.fromRGB(206, 212, 228),
@@ -55,7 +57,7 @@ function Hud.medal(level, t)
 	return if t <= m.gold then "gold" elseif t <= m.silver then "silver" elseif t <= m.bronze then "bronze" else nil
 end
 
-local gui, menu, play, heading, detail, timer, speedFill, progress, hint, dot, fade
+local gui, menu, play, heading, detail, timer, speedFill, staminaFill, progress, hint, dot, fade
 local cards = {}
 local hintToken = 0
 
@@ -89,6 +91,23 @@ function Hud.start(levels, onPick, onSway)
 	corner(bar, 3)
 	speedFill = make("Frame", { Size = UDim2.fromScale(0, 1), BackgroundColor3 = MINT, BorderSizePixel = 0 }, bar)
 	corner(speedFill, 3)
+	local stamina = make("Frame", {
+		AnchorPoint = Vector2.new(0.5, 1),
+		Position = UDim2.new(0.5, 0, 1, -40),
+		Size = UDim2.fromOffset(320, 12),
+		BackgroundColor3 = INK,
+		BackgroundTransparency = 0.3,
+		BorderSizePixel = 0,
+	}, play)
+	corner(stamina, 6)
+	make("UIStroke", { Color = CYAN, Transparency = 0.6 }, stamina)
+	staminaFill = make("Frame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = CYAN, BorderSizePixel = 0 }, stamina)
+	corner(staminaFill, 6)
+	label(play, "STAMINA", 12, DIM, {
+		AnchorPoint = Vector2.new(0.5, 1),
+		Position = UDim2.new(0.5, 0, 1, -55),
+		Size = UDim2.fromOffset(320, 14),
+	})
 	hint = label(play, "", 19, TEXT, {
 		AnchorPoint = Vector2.new(0.5, 0),
 		Position = UDim2.new(0.5, 0, 0.72, 0),
@@ -167,11 +186,11 @@ function Hud.start(levels, onPick, onSway)
 		cards[level.id] = { button = card, best = best, level = level }
 	end
 
-	label(box, "WASD move    SPACE jump, climb    SHIFT slide, roll    Q turn round", 15, TEXT, {
+	label(box, "WASD move    SHIFT sprint    SPACE jump, climb    CTRL or C slide, roll    Q turn round", 15, TEXT, {
 		Position = UDim2.fromOffset(2, 336),
 		Size = UDim2.new(1, 0, 0, 20),
 	})
-	label(box, "R last checkpoint    T restart course    M menu    Gamepad: A jump, B slide, X turn, Y checkpoint", 15, DIM, {
+	label(box, "R last checkpoint    T restart course    M menu    Gamepad: L2 sprint, A jump, B slide, X turn", 15, DIM, {
 		Position = UDim2.fromOffset(2, 360),
 		Size = UDim2.new(1, 0, 0, 20),
 	})
@@ -214,7 +233,7 @@ end
 
 function Hud.showMenu(title, text, color)
 	heading.Text = title or "GALE SHIFT"
-	detail.Text = text or "A storm is coming in. Pick a shift and beat it across the rooftops."
+	detail.Text = text or "A storm is coming in. Pick a shift and outrun it over the neon."
 	detail.TextColor3 = color or DIM
 	menu.Visible, play.Visible = true, false
 	if UserInputService.GamepadEnabled then
@@ -227,7 +246,11 @@ function Hud.hideMenu()
 	GuiService.SelectedObject = nil
 end
 
-function Hud.update(t, speed)
+function Hud.update(t, motor)
+	local speed = motor:speed()
+	staminaFill.Size = UDim2.fromScale(motor.stamina, 1)
+	-- Pink while sprint is locked out after running dry.
+	staminaFill.BackgroundColor3 = if motor.exhausted then PINK else CYAN
 	timer.Text = Hud.format(t)
 	local a = math.clamp(speed / 55, 0, 1)
 	speedFill.Size = UDim2.fromScale(a, 1)

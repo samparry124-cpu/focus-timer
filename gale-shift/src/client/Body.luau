@@ -40,7 +40,25 @@ function Body.new(character)
 		end
 	end
 
-	local self = setmetatable({ humanoid = humanoid, root = root, tracks = {} }, Body)
+	-- The player's own body is hidden from their own camera; only the hands show.
+	local hidden = {}
+	local function hide(d)
+		if d:IsA("BasePart") then
+			d.CastShadow = false
+			hidden[d] = true
+		elseif d:IsA("Decal") then
+			hidden[d] = true
+		end
+	end
+	character.DescendantAdded:Connect(hide)
+	character.DescendantRemoving:Connect(function(d)
+		hidden[d] = nil
+	end)
+	for _, d in character:GetDescendants() do
+		hide(d)
+	end
+
+	local self = setmetatable({ hidden = hidden, humanoid = humanoid, root = root, tracks = {} }, Body)
 	local r15 = humanoid.RigType == Enum.HumanoidRigType.R15
 	self.hip = if r15 then humanoid.HipHeight + root.Size.Y / 2 else 3
 	if r15 then
@@ -76,6 +94,10 @@ function Body:animate(name, speed)
 end
 
 function Body:update(motor, pos, look)
+	-- Every frame, because Roblox's camera scripts also write this value.
+	for d in self.hidden do
+		d.LocalTransparencyModifier = 1
+	end
 	if not self.root.Parent then
 		return
 	end

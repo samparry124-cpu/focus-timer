@@ -1,0 +1,227 @@
+-- Course data. Everything is written in course coordinates: f = forward (-Z),
+-- x = right, y = up. `route` is the line the test bot runs to prove a course works.
+
+local function builder(origin)
+	local L = { boxes = {}, zips = {}, checkpoints = {}, route = {}, origin = origin }
+
+	local function at(f, x, y)
+		return origin + Vector3.new(x, y, -f)
+	end
+	L.at = at
+
+	-- Axis-aligned box: f0..f1, x0..x1, y0..y1
+	function L.box(kind, f0, f1, x0, x1, y0, y1)
+		table.insert(L.boxes, {
+			kind = kind,
+			cf = CFrame.new(at((f0 + f1) / 2, (x0 + x1) / 2, (y0 + y1) / 2)),
+			size = Vector3.new(x1 - x0, y1 - y0, f1 - f0),
+			solid = kind ~= "updraft",
+		})
+	end
+
+	-- Rooftop: a tower down to the sea, or a slab when `thick` is given.
+	function L.deck(f0, f1, x0, x1, top, thick)
+		L.box(if thick then "slab" else "tower", f0, f1, x0, x1, if thick then top - thick else -76, top)
+	end
+
+	-- Downhill (or uphill) slab whose top surface goes from y0 at f0 to y1 at f1.
+	function L.ramp(f0, f1, x0, x1, y0, y1)
+		local run, rise = f1 - f0, y1 - y0
+		local len = math.sqrt(run * run + rise * rise)
+		local pitch = math.atan2(rise, run)
+		local cf = CFrame.new(at((f0 + f1) / 2, (x0 + x1) / 2, (y0 + y1) / 2))
+			* CFrame.Angles(pitch, 0, 0)
+			* CFrame.new(0, -1, 0)
+		table.insert(L.boxes, { kind = "ramp", cf = cf, size = Vector3.new(x1 - x0, 2, len), solid = true })
+	end
+
+	function L.zip(f0, x0, y0, f1, x1, y1)
+		table.insert(L.zips, { a = at(f0, x0, y0), b = at(f1, x1, y1) })
+	end
+
+	-- face: direction a runner looks after respawning here, as (forward, right)
+	function L.checkpoint(f, x, y, hint, faceF, faceX)
+		table.insert(L.checkpoints, {
+			pos = at(f, x, y),
+			face = Vector3.new(faceX or 0, 0, -(faceF or 1)),
+			hint = hint,
+		})
+	end
+
+	function L.finish(f, x, y)
+		L.goal = at(f, x, y)
+	end
+
+	-- Bot waypoint. act: "jump", "slide" (holds for `hold` seconds), "turnjump", "roll".
+	-- wait: only counts once the runner is in that state.
+	function L.go(f, x, act, hold, wait)
+		table.insert(L.route, { pos = at(f, x, 0), act = act, hold = hold, wait = wait })
+	end
+	return L
+end
+
+local function firstLight()
+	local L = builder(Vector3.new(0, 0, 0))
+	L.name, L.blurb = "First Light", "Wake the harbour turbines. Learn every move."
+	L.medals = { gold = 20, silver = 26, bronze = 38 }
+
+	L.deck(-10, 60, -12, 12, 0)
+	L.box("guide", 32, 34, -12, 12, 0, 3)
+	L.checkpoint(0, 0, 0, "Run to build speed. Low rails are vaulted for you. JUMP at the edge.")
+	L.go(58, 0, "jump")
+
+	L.deck(74, 130, -12, 12, -2)
+	L.box("barrier", 95, 99, -12, 12, 1, 9)
+	L.checkpoint(82, 0, -2, "Hold SLIDE to get under the pipe.")
+	L.go(88, 0, "slide", 0.45)
+	L.go(128.5, 0, "jump")
+
+	L.deck(150, 190, -12, 12, -4)
+	L.checkpoint(158, 0, -4, "JUMP at the wall and keep moving into it to climb.")
+	L.go(184, 0, "jump")
+
+	L.deck(190, 240, -12, 12, 8)
+	L.checkpoint(202, 0, 8, "JUMP beside the copper wall to run along it. JUMP again to leap away.")
+	L.go(236, 4, "jump")
+	L.box("guide", 240, 284, 6, 8, 0, 40)
+	L.go(274, 4)
+
+	L.deck(285, 330, -18, 18, 6)
+	L.checkpoint(298, 0, 6, "JUMP for the cable to ride it.")
+	L.go(328, 0, "jump")
+	L.zip(330, 0, 15, 430, 0, -4)
+
+	L.deck(425, 480, -12, 12, -14)
+	L.checkpoint(442, 0, -14, "Leap into the rising air. It carries you up.")
+	L.go(478, 0, "jump")
+	L.box("updraft", 482, 502, -12, 12, -40, 16)
+
+	L.deck(503, 560, -12, 12, 14)
+	L.finish(545, 0, 14)
+	L.go(545, 0)
+	return L
+end
+
+local function crosswind()
+	local L = builder(Vector3.new(1500, 0, 0))
+	L.name, L.blurb = "Crosswind", "Wall to wall across the exchange towers."
+	L.medals = { gold = 20, silver = 27, bronze = 40 }
+
+	L.deck(-10, 40, -12, 12, 0)
+	L.ramp(40, 80, -12, 12, 0, -16)
+	L.deck(80, 100, -12, 12, -16)
+	L.checkpoint(0, 0, 0, "Hold SLIDE down slopes to go faster than you can run.")
+	L.go(38, 0, "slide", 1.0)
+	L.go(98, 0, "jump")
+
+	L.deck(122, 152, -12, 12, -18)
+	L.checkpoint(130, 0, -18, "Run one wall, leap to the other.")
+	L.go(149, 4, "jump")
+	L.box("guide", 154, 190, 6, 8, -26, 20)
+	L.go(180, 4, "jump")
+	L.box("guide", 180, 238, -8, -6, -26, 20)
+	L.go(229, -4)
+
+	L.deck(244, 280, -18, 18, -18)
+	L.deck(244, 265, 2, 14, -4, 2)
+	L.checkpoint(254, 0, -18, "Climb, TURN on the wall, then JUMP to the ledge behind you.")
+	L.go(262, 3)
+	L.go(273, 7, "jump")
+	L.go(281, 7, "turnjump", nil, "Climb")
+	L.go(254, 7, nil, nil, "Ground")
+	L.go(262.5, 7, "jump")
+
+	L.deck(280, 320, -18, 18, 10)
+	L.checkpoint(300, 0, 10, "The route turns east.", 0, 1)
+	L.go(300, 0, nil, nil, "Ground")
+	L.go(300, 16.5, "jump")
+	L.zip(300, 18, 19, 300, 112, 2)
+
+	L.deck(284, 316, 106, 156, -8)
+	L.checkpoint(300, 120, -8, "Ride the updraft to the relay.", 0, 1)
+	L.go(300, 154, "jump")
+	L.box("updraft", 284, 316, 158, 176, -40, 24)
+
+	L.deck(284, 316, 177, 225, 22)
+	L.finish(300, 212, 22)
+	L.go(300, 212)
+	return L
+end
+
+local function stormbreak()
+	local L = builder(Vector3.new(3000, 0, 0))
+	L.name, L.blurb = "Stormbreak", "The front is here. Don't stop moving."
+	L.medals = { gold = 25, silver = 33, bronze = 50 }
+
+	L.deck(-20, 30, -12, 12, 0)
+	L.box("guide", 14, 15, -12, 12, 0, 3)
+	L.checkpoint(-10, 0, 0, "Keep your speed. Every gap is longer now.")
+	L.go(28.5, 0, "jump")
+
+	L.deck(50, 92, -12, 12, 1)
+	L.box("barrier", 70, 74, -12, 12, 4, 12)
+	L.checkpoint(56, 0, 1, "Three walls. Don't look down.")
+	L.go(64, 0, "slide", 0.45)
+	L.go(90, -4, "jump")
+	L.box("guide", 94, 130, -8, -6, -10, 44)
+	L.go(122, -4, "jump")
+	L.box("guide", 124, 172, 6, 8, -10, 44)
+	L.go(163, 4, "jump")
+	L.box("guide", 165, 214, -8, -6, -10, 44)
+	L.go(205, -4)
+
+	L.deck(218, 250, -18, 18, 8)
+	L.checkpoint(226, 0, 8, "Up, then a long way down.")
+	L.go(248, 0, "jump")
+	L.box("updraft", 252, 269, -12, 12, -40, 28)
+
+	L.deck(270, 300, -12, 12, 26)
+	L.checkpoint(278, 0, 26, "Long drop: tap SLIDE just before you land to roll.")
+	L.go(299, 0)
+
+	L.deck(304, 350, -12, 12, 0)
+	L.go(330, 0, "roll", 0.1)
+	L.checkpoint(326, 0, 0, "Climb, then catch the cable.")
+	L.go(344, 0, "jump")
+	L.deck(350, 380, -12, 12, 13)
+	L.go(362, 0, nil, nil, "Ground")
+	L.go(378, 0, "jump")
+	L.zip(380, 0, 22, 480, 0, -4)
+
+	L.deck(474, 500, -12, 12, -14)
+	L.ramp(500, 536, -12, 12, -14, -28)
+	L.deck(536, 546, -12, 12, -28)
+	L.checkpoint(486, 0, -14, "Slide the spillway and jump late.")
+	L.go(498, 0, "slide", 0.9)
+	L.go(544.5, 0, "jump")
+
+	L.deck(568, 592, -18, 18, -30)
+	L.deck(566, 577, 2, 14, -15, 1)
+	L.checkpoint(580, 0, -30, "Climb, TURN, leap back, then over the top.")
+	L.go(586, 0, "jump")
+	L.go(593, 0, "turnjump", nil, "Climb")
+	L.go(571, 5, nil, nil, "Ground")
+	L.go(575.5, 5, "jump")
+
+	L.deck(592, 650, -18, 18, 0)
+	L.finish(636, 0, 0)
+	L.go(636, 0)
+	return L
+end
+
+local Levels = { firstLight(), crosswind(), stormbreak() }
+for i, level in Levels do
+	level.id = i
+	level.killY = -62
+end
+
+Levels.CheckpointRadius = 13
+Levels.SeaLevel = -74
+
+-- True when feet at `pos` are on the marker at `target`.
+function Levels.reached(pos, target)
+	local d = pos - target
+	return Vector3.new(d.X, 0, d.Z).Magnitude < Levels.CheckpointRadius and math.abs(d.Y) < 6
+end
+
+return Levels

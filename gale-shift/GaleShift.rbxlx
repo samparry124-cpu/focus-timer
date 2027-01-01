@@ -1,0 +1,2412 @@
+<roblox version="4">
+  <Item class="ReplicatedStorage" referent="0">
+    <Properties>
+      <string name="Name">ReplicatedStorage</string>
+    </Properties>
+    <Item class="Folder" referent="1">
+      <Properties>
+        <string name="Name">Shared</string>
+      </Properties>
+      <Item class="ModuleScript" referent="2">
+        <Properties>
+          <string name="Name">Levels</string>
+          <string name="Source"><![CDATA[-- Course data. Everything is written in course coordinates: f = forward (-Z),
+-- x = right, y = up. `route` is the line the test bot runs to prove a course works.
+
+local function builder(origin)
+	local L = { boxes = {}, zips = {}, checkpoints = {}, route = {}, origin = origin }
+
+	local function at(f, x, y)
+		return origin + Vector3.new(x, y, -f)
+	end
+	L.at = at
+
+	-- Axis-aligned box: f0..f1, x0..x1, y0..y1
+	function L.box(kind, f0, f1, x0, x1, y0, y1)
+		table.insert(L.boxes, {
+			kind = kind,
+			cf = CFrame.new(at((f0 + f1) / 2, (x0 + x1) / 2, (y0 + y1) / 2)),
+			size = Vector3.new(x1 - x0, y1 - y0, f1 - f0),
+			solid = kind ~= "updraft",
+		})
+	end
+
+	-- Rooftop: a tower down to the sea, or a slab when `thick` is given.
+	function L.deck(f0, f1, x0, x1, top, thick)
+		L.box(if thick then "slab" else "tower", f0, f1, x0, x1, if thick then top - thick else -76, top)
+	end
+
+	-- Downhill (or uphill) slab whose top surface goes from y0 at f0 to y1 at f1.
+	function L.ramp(f0, f1, x0, x1, y0, y1)
+		local run, rise = f1 - f0, y1 - y0
+		local len = math.sqrt(run * run + rise * rise)
+		local pitch = math.atan2(rise, run)
+		local cf = CFrame.new(at((f0 + f1) / 2, (x0 + x1) / 2, (y0 + y1) / 2))
+			* CFrame.Angles(pitch, 0, 0)
+			* CFrame.new(0, -1, 0)
+		table.insert(L.boxes, { kind = "ramp", cf = cf, size = Vector3.new(x1 - x0, 2, len), solid = true })
+	end
+
+	function L.zip(f0, x0, y0, f1, x1, y1)
+		table.insert(L.zips, { a = at(f0, x0, y0), b = at(f1, x1, y1) })
+	end
+
+	-- face: direction a runner looks after respawning here, as (forward, right)
+	function L.checkpoint(f, x, y, hint, faceF, faceX)
+		table.insert(L.checkpoints, {
+			pos = at(f, x, y),
+			face = Vector3.new(faceX or 0, 0, -(faceF or 1)),
+			hint = hint,
+		})
+	end
+
+	function L.finish(f, x, y)
+		L.goal = at(f, x, y)
+	end
+
+	-- Bot waypoint. act: "jump", "slide" (holds for `hold` seconds), "turnjump", "roll".
+	-- wait: only counts once the runner is in that state.
+	function L.go(f, x, act, hold, wait)
+		table.insert(L.route, { pos = at(f, x, 0), act = act, hold = hold, wait = wait })
+	end
+	return L
+end
+
+local function firstLight()
+	local L = builder(Vector3.new(0, 0, 0))
+	L.name, L.blurb = "First Light", "Wake the harbour turbines. Learn every move."
+	L.medals = { gold = 20, silver = 26, bronze = 38 }
+
+	L.deck(-10, 60, -12, 12, 0)
+	L.box("guide", 32, 34, -12, 12, 0, 3)
+	L.checkpoint(0, 0, 0, "Run to build speed. Low rails are vaulted for you. JUMP at the edge.")
+	L.go(58, 0, "jump")
+
+	L.deck(74, 130, -12, 12, -2)
+	L.box("barrier", 95, 99, -12, 12, 1, 9)
+	L.checkpoint(82, 0, -2, "Hold SLIDE to get under the pipe.")
+	L.go(88, 0, "slide", 0.45)
+	L.go(128.5, 0, "jump")
+
+	L.deck(150, 190, -12, 12, -4)
+	L.checkpoint(158, 0, -4, "JUMP at the wall and keep moving into it to climb.")
+	L.go(184, 0, "jump")
+
+	L.deck(190, 240, -12, 12, 8)
+	L.checkpoint(202, 0, 8, "JUMP beside the copper wall to run along it. JUMP again to leap away.")
+	L.go(236, 4, "jump")
+	L.box("guide", 240, 284, 6, 8, 0, 40)
+	L.go(274, 4)
+
+	L.deck(285, 330, -18, 18, 6)
+	L.checkpoint(298, 0, 6, "JUMP for the cable to ride it.")
+	L.go(328, 0, "jump")
+	L.zip(330, 0, 15, 430, 0, -4)
+
+	L.deck(425, 480, -12, 12, -14)
+	L.checkpoint(442, 0, -14, "Leap into the rising air. It carries you up.")
+	L.go(478, 0, "jump")
+	L.box("updraft", 482, 502, -12, 12, -40, 16)
+
+	L.deck(503, 560, -12, 12, 14)
+	L.finish(545, 0, 14)
+	L.go(545, 0)
+	return L
+end
+
+local function crosswind()
+	local L = builder(Vector3.new(1500, 0, 0))
+	L.name, L.blurb = "Crosswind", "Wall to wall across the exchange towers."
+	L.medals = { gold = 20, silver = 27, bronze = 40 }
+
+	L.deck(-10, 40, -12, 12, 0)
+	L.ramp(40, 80, -12, 12, 0, -16)
+	L.deck(80, 100, -12, 12, -16)
+	L.checkpoint(0, 0, 0, "Hold SLIDE down slopes to go faster than you can run.")
+	L.go(38, 0, "slide", 1.0)
+	L.go(98, 0, "jump")
+
+	L.deck(122, 152, -12, 12, -18)
+	L.checkpoint(130, 0, -18, "Run one wall, leap to the other.")
+	L.go(149, 4, "jump")
+	L.box("guide", 154, 190, 6, 8, -26, 20)
+	L.go(180, 4, "jump")
+	L.box("guide", 180, 238, -8, -6, -26, 20)
+	L.go(229, -4)
+
+	L.deck(244, 280, -18, 18, -18)
+	L.deck(244, 265, 2, 14, -4, 2)
+	L.checkpoint(254, 0, -18, "Climb, TURN on the wall, then JUMP to the ledge behind you.")
+	L.go(262, 3)
+	L.go(273, 7, "jump")
+	L.go(281, 7, "turnjump", nil, "Climb")
+	L.go(254, 7, nil, nil, "Ground")
+	L.go(262.5, 7, "jump")
+
+	L.deck(280, 320, -18, 18, 10)
+	L.checkpoint(300, 0, 10, "The route turns east.", 0, 1)
+	L.go(300, 0, nil, nil, "Ground")
+	L.go(300, 16.5, "jump")
+	L.zip(300, 18, 19, 300, 112, 2)
+
+	L.deck(284, 316, 106, 156, -8)
+	L.checkpoint(300, 120, -8, "Ride the updraft to the relay.", 0, 1)
+	L.go(300, 154, "jump")
+	L.box("updraft", 284, 316, 158, 176, -40, 24)
+
+	L.deck(284, 316, 177, 225, 22)
+	L.finish(300, 212, 22)
+	L.go(300, 212)
+	return L
+end
+
+local function stormbreak()
+	local L = builder(Vector3.new(3000, 0, 0))
+	L.name, L.blurb = "Stormbreak", "The front is here. Don't stop moving."
+	L.medals = { gold = 25, silver = 33, bronze = 50 }
+
+	L.deck(-20, 30, -12, 12, 0)
+	L.box("guide", 14, 15, -12, 12, 0, 3)
+	L.checkpoint(-10, 0, 0, "Keep your speed. Every gap is longer now.")
+	L.go(28.5, 0, "jump")
+
+	L.deck(50, 92, -12, 12, 1)
+	L.box("barrier", 70, 74, -12, 12, 4, 12)
+	L.checkpoint(56, 0, 1, "Three walls. Don't look down.")
+	L.go(64, 0, "slide", 0.45)
+	L.go(90, -4, "jump")
+	L.box("guide", 94, 130, -8, -6, -10, 44)
+	L.go(122, -4, "jump")
+	L.box("guide", 124, 172, 6, 8, -10, 44)
+	L.go(163, 4, "jump")
+	L.box("guide", 165, 214, -8, -6, -10, 44)
+	L.go(205, -4)
+
+	L.deck(218, 250, -18, 18, 8)
+	L.checkpoint(226, 0, 8, "Up, then a long way down.")
+	L.go(248, 0, "jump")
+	L.box("updraft", 252, 269, -12, 12, -40, 28)
+
+	L.deck(270, 300, -12, 12, 26)
+	L.checkpoint(278, 0, 26, "Long drop: tap SLIDE just before you land to roll.")
+	L.go(299, 0)
+
+	L.deck(304, 350, -12, 12, 0)
+	L.go(330, 0, "roll", 0.1)
+	L.checkpoint(326, 0, 0, "Climb, then catch the cable.")
+	L.go(344, 0, "jump")
+	L.deck(350, 380, -12, 12, 13)
+	L.go(362, 0, nil, nil, "Ground")
+	L.go(378, 0, "jump")
+	L.zip(380, 0, 22, 480, 0, -4)
+
+	L.deck(474, 500, -12, 12, -14)
+	L.ramp(500, 536, -12, 12, -14, -28)
+	L.deck(536, 546, -12, 12, -28)
+	L.checkpoint(486, 0, -14, "Slide the spillway and jump late.")
+	L.go(498, 0, "slide", 0.9)
+	L.go(544.5, 0, "jump")
+
+	L.deck(568, 592, -18, 18, -30)
+	L.deck(566, 577, 2, 14, -15, 1)
+	L.checkpoint(580, 0, -30, "Climb, TURN, leap back, then over the top.")
+	L.go(586, 0, "jump")
+	L.go(593, 0, "turnjump", nil, "Climb")
+	L.go(571, 5, nil, nil, "Ground")
+	L.go(575.5, 5, "jump")
+
+	L.deck(592, 650, -18, 18, 0)
+	L.finish(636, 0, 0)
+	L.go(636, 0)
+	return L
+end
+
+local Levels = { firstLight(), crosswind(), stormbreak() }
+for i, level in Levels do
+	level.id = i
+	level.killY = -62
+end
+
+Levels.CheckpointRadius = 13
+Levels.SeaLevel = -74
+
+-- True when feet at `pos` are on the marker at `target`.
+function Levels.reached(pos, target)
+	local d = pos - target
+	return Vector3.new(d.X, 0, d.Z).Magnitude < Levels.CheckpointRadius and math.abs(d.Y) < 6
+end
+
+return Levels
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="3">
+        <Properties>
+          <string name="Name">Motor</string>
+          <string name="Source"><![CDATA[-- First-person free-running controller. Call step(dt, input) at a fixed rate.
+-- input = { move, look (horizontal Vector3s), jump, jumpPressed, crouch, crouchPressed, turnPressed }
+-- `pos` is the runner's feet. `events` collects names for sound, camera and animation.
+
+local World = require(script.Parent.World)
+
+local Motor = {}
+Motor.__index = Motor
+
+-- Distances in studs, times in seconds.
+local T = {
+	gravity = 100,
+	shortHopGravity = 60, -- extra gravity when jump is let go early
+	jump = 38,
+	coyote = 0.12,
+	jumpBuffer = 0.14,
+
+	runSpeed = 24,
+	maxSpeed = 40,
+	launchAccel = 90,
+	sprintAccel = 8,
+	brake = 80,
+	turnRate = 12,
+	airAccel = 45,
+	crouchSpeed = 11,
+
+	radius = 0.95,
+	stepHeight = 1.2,
+	crouchStep = 0.6,
+	vaultReach = 4.3,
+	ledgeReach = 7.5,
+
+	slideMin = 18,
+	slideBoost = 4,
+	slideFriction = 9,
+
+	wallRunMin = 16,
+	wallRunSpeed = 31,
+	wallRunTime = 1.6,
+	wallRunGravity = 22,
+	wallJumpOut = 20,
+	wallJumpUp = 36,
+
+	climbSpeed = 30,
+	climbGravity = 48,
+	clingTime = 0.7,
+
+	zipReach = 3,
+	zipHang = 6,
+	zipMax = 55,
+
+	draftAccel = 260,
+	draftMax = 42,
+
+	rollFall = 62, -- landing faster than this needs a roll
+	crashFall = 108, -- nobody walks away from this
+	rollWindow = 0.45,
+}
+Motor.Tuning = T
+
+local UP = Vector3.new(0, 1, 0)
+local ZERO = Vector3.new(0, 0, 0)
+
+local function flat(v)
+	return Vector3.new(v.X, 0, v.Z)
+end
+
+local function unit(v)
+	return if v.Magnitude > 1e-4 then v.Unit else ZERO
+end
+
+function Motor.new(boxes, zips, killY)
+	local self = setmetatable({}, Motor)
+	self.world = World.new(boxes)
+	self.zips = zips or {}
+	self.killY = killY or -math.huge
+	self:reset(ZERO)
+	return self
+end
+
+function Motor:reset(pos)
+	self.pos, self.vel = pos, ZERO
+	self.state, self.stateTime, self.time = "Air", 0, 0
+	self.low, self.dead = false, false
+	self.jumpBuffer, self.coyote, self.rollBuffer, self.stun = 0, 0, 0, 0
+	self.wallBox, self.climbBox = nil, nil
+	self.wallNormal, self.wallSide = ZERO, 0
+	self.cling, self.clinging = 0, false
+	self.zipCooldown, self.rising = 0, false
+	self.events = {}
+	self.near = {}
+end
+
+function Motor:emit(name)
+	table.insert(self.events, name)
+end
+
+function Motor:set(state)
+	if self.state ~= state then
+		self.state, self.stateTime = state, 0
+	end
+end
+
+function Motor:speed()
+	return flat(self.vel).Magnitude
+end
+
+-- Body as a stack of spheres that floats one step above the feet.
+local function spheres(low)
+	if low then
+		return { T.crouchStep + T.radius }
+	end
+	return { T.stepHeight + T.radius, 3.1, 4.05 }
+end
+
+function Motor:clear(pos, low)
+	for _, y in spheres(low) do
+		for _, b in self.near do
+			if World.overlap(b, pos + UP * y, T.radius - 0.05) then
+				return false
+			end
+		end
+	end
+	return true
+end
+
+function Motor:move(dt)
+	self.pos += self.vel * dt
+	for _ = 1, 3 do
+		local hit = false
+		for _, y in spheres(self.low) do
+			for _, b in self.near do
+				local depth, n = World.overlap(b, self.pos + UP * y, T.radius)
+				if depth then
+					hit = true
+					-- Walkable surfaces are the ground ray's job; don't let them stop a run.
+					self.pos += n * depth
+					local into = self.vel:Dot(n)
+					if into < 0 then
+						self.vel -= n * into
+					end
+				end
+			end
+		end
+		if not hit then
+			break
+		end
+	end
+end
+
+-- Highest walkable surface under the feet, from `up` above them to `down` below.
+function Motor:ground(up, down)
+	local best
+	local r = T.radius * 0.7
+	for i = 0, 4 do
+		local off = if i == 0
+			then ZERO
+			else Vector3.new(if i == 1 then r elseif i == 2 then -r else 0, 0, if i == 3 then r elseif i == 4 then -r else 0)
+		local hit = World.ray(self.near, self.pos + off + UP * up, -UP, up + down)
+		if hit and hit.normal.Y > 0.7 and (not best or hit.point.Y > best.point.Y) then
+			best = hit
+		end
+	end
+	return best
+end
+
+function Motor:tryStand()
+	if self.low and self:clear(self.pos, false) then
+		self.low = false
+	end
+	return not self.low
+end
+
+function Motor:resetWalls()
+	self.wallBox, self.climbBox = nil, nil
+	self.cling = T.clingTime
+end
+
+-- Look for a ledge just ahead whose top is within `reach` of the feet.
+function Motor:tryLedge(dir, reach)
+	if dir.Magnitude < 0.5 then
+		return false
+	end
+	local probe = self.pos + dir * (T.radius + 0.9)
+	local hit, inside = World.ray(self.near, probe + UP * reach, -UP, reach - T.stepHeight)
+	if inside or not hit or hit.normal.Y < 0.7 then
+		return false
+	end
+	local to = Vector3.new(probe.X, hit.point.Y + 0.05, probe.Z) + dir * 0.3
+	if not self:clear(to, false) then
+		return false
+	end
+	local rise = to.Y - self.pos.Y
+	local quick = rise <= T.vaultReach
+	local speed = self:speed()
+	self.mantle = {
+		from = self.pos,
+		to = to,
+		time = math.clamp(rise / 22, 0.12, 0.34),
+		exit = dir * (if quick then math.max(speed, 14) else 15),
+	}
+	self.low = false
+	self.vel = dir * speed
+	self:set("Mantle")
+	self:emit(if quick then "vault" else "mantle")
+	return true
+end
+
+function Motor:tryWallRun(input)
+	local speed = self:speed()
+	if speed < T.wallRunMin or input.move:Dot(input.look) < 0.3 or self.vel.Y < -35 then
+		return false
+	end
+	local right = input.look:Cross(UP)
+	for _, side in { 1, -1 } do
+		local hit = World.ray(self.near, self.pos + UP * 3, right * side, T.radius + 1.3)
+		if hit and math.abs(hit.normal.Y) < 0.2 and hit.box ~= self.wallBox then
+			local n = unit(flat(hit.normal))
+			local dir = unit(flat(self.vel))
+			local along = dir - n * dir:Dot(n)
+			if along.Magnitude > 0.6 and dir:Dot(n) < 0.35 then
+				self.wallBox, self.wallNormal, self.wallSide = hit.box, n, side
+				self.vel = along.Unit * math.max(speed, T.wallRunSpeed) + UP * math.clamp(self.vel.Y, 12, 18)
+				self.climbBox = nil
+				self:set("WallRun")
+				self:emit("wallrun")
+				return true
+			end
+		end
+	end
+	return false
+end
+
+function Motor:tryClimb(input)
+	if input.move:Dot(input.look) < 0.3 or self.vel.Y < -45 then
+		return false
+	end
+	local hit = World.ray(self.near, self.pos + UP * 3, input.look, T.radius + 1)
+	if not hit or math.abs(hit.normal.Y) > 0.2 or hit.box == self.climbBox then
+		return false
+	end
+	local n = unit(flat(hit.normal))
+	if input.look:Dot(n) > -0.75 then
+		return false
+	end
+	self.climbBox, self.wallNormal = hit.box, n
+	self.wallBox = nil
+	self.cling, self.clinging = T.clingTime, false
+	self.vel = UP * math.max(self.vel.Y, T.climbSpeed)
+	self:set("Climb")
+	self:emit("climb")
+	return true
+end
+
+function Motor:tryZip()
+	if self.zipCooldown > 0 then
+		return false
+	end
+	local hands = self.pos + UP * T.zipHang
+	for _, z in self.zips do
+		local ab = z.b - z.a
+		local len = ab.Magnitude
+		local dir = ab / len
+		local s = math.clamp((hands - z.a):Dot(dir), 0, len)
+		if s < len - 6 and (z.a + dir * s - hands).Magnitude < T.zipReach then
+			self.zip = { a = z.a, dir = dir, len = len, s = s, speed = math.max(self.vel:Dot(dir), 20) }
+			self:resetWalls()
+			self:set("Zip")
+			self:emit("zip")
+			return true
+		end
+	end
+	return false
+end
+
+function Motor:jumpUp(vy)
+	self.vel = flat(self.vel) + UP * vy
+	self.jumpBuffer, self.coyote, self.rising = 0, 0, true
+	self:set("Air")
+	self:emit("jump")
+end
+
+function Motor:land(hit)
+	local fall = -self.vel.Y
+	self.pos = Vector3.new(self.pos.X, hit.point.Y, self.pos.Z)
+	local speed = flat(self.vel)
+	self:resetWalls()
+	self:set("Ground")
+	if fall > T.crashFall then
+		self.dead = true
+		self:emit("dead")
+	elseif fall > T.rollFall then
+		if self.rollBuffer > 0 then
+			self:emit("roll")
+		else
+			speed *= 0.25
+			self.stun = 0.45
+			self:emit("hardland")
+		end
+	else
+		self:emit("land")
+	end
+	self.vel = speed
+end
+
+-- Turn the horizontal velocity towards `wish` and return the new direction and alignment.
+local function steer(dir, wish, k)
+	if dir.Magnitude < 0.5 then
+		return wish, 1
+	end
+	local align = dir:Dot(wish)
+	local nd = unit(dir + wish * k)
+	return if nd.Magnitude < 0.5 then wish else nd, align
+end
+
+function Motor:stepGround(dt, input)
+	local wish = unit(input.move)
+	local speed = self:speed()
+	local dir = unit(flat(self.vel))
+
+	if self.jumpBuffer > 0 and self:tryStand() then
+		self:jumpUp(T.jump)
+		self:stepAir(dt, input)
+		return
+	end
+	if input.crouch and speed > T.slideMin and self.stun <= 0 then
+		self.low = true
+		self.vel = dir * math.min(speed + T.slideBoost, math.max(speed, T.maxSpeed + 4))
+		self:set("Slide")
+		self:emit("slide")
+		return
+	end
+	if input.crouch then
+		self.low = true
+	else
+		self:tryStand()
+	end
+
+	local cap = T.maxSpeed
+	if self.low then
+		cap = T.crouchSpeed
+	elseif self.stun > 0 then
+		cap = 10
+	elseif wish:Dot(input.look) < 0.3 then
+		cap = T.runSpeed * 0.8
+	end
+	if wish.Magnitude > 0.5 then
+		local align
+		dir, align = steer(dir, wish, T.turnRate * dt)
+		if align < 0.9 then
+			speed = math.max(speed - (1 - align) * 50 * dt, 0)
+		end
+		if speed > cap then
+			speed = math.max(speed - T.brake * 0.5 * dt, cap)
+		else
+			local accel = if speed < T.runSpeed then T.launchAccel else T.sprintAccel
+			speed = math.min(speed + accel * dt, cap)
+		end
+	else
+		speed = math.max(speed - T.brake * dt, 0)
+	end
+	self.vel = dir * speed
+
+	if not self.low and wish.Magnitude > 0.5 and self:tryLedge(wish, T.vaultReach) then
+		return
+	end
+	self:move(dt)
+	self.vel = flat(self.vel)
+	self:stick()
+end
+
+-- Keep the feet on the surface, or start falling when it ends.
+function Motor:stick()
+	local hit = self:ground(T.stepHeight, T.stepHeight)
+	if hit then
+		self.pos = Vector3.new(self.pos.X, hit.point.Y, self.pos.Z)
+		self.normal = hit.normal
+		return true
+	end
+	self.coyote, self.rising = T.coyote, false
+	self:set("Air")
+	return false
+end
+
+function Motor:stepSlide(dt, input)
+	local speed = self:speed()
+	local dir = unit(flat(self.vel))
+	if self.jumpBuffer > 0 and self:tryStand() then
+		self:jumpUp(T.jump)
+		return
+	end
+	if (not input.crouch and self:tryStand()) or speed < T.crouchSpeed then
+		self:set("Ground")
+		return
+	end
+	if input.move.Magnitude > 0.5 then
+		dir = steer(dir, unit(input.move), 2 * dt)
+	end
+	local slope = flat(self.normal or UP)
+	self.vel = dir * math.max(speed - T.slideFriction * dt, 0) + slope * T.gravity * 0.7 * dt
+	if self:speed() > T.zipMax then
+		self.vel = self.vel.Unit * T.zipMax
+	end
+	self:move(dt)
+	self.vel = flat(self.vel)
+	self:stick()
+end
+
+function Motor:stepAir(dt, input)
+	self:tryStand()
+	if self.jumpBuffer > 0 and self.coyote > 0 then
+		self:jumpUp(T.jump)
+	end
+	local vy = self.vel.Y
+	if self.world:inUpdraft(self.pos + UP * 2) then
+		vy = math.min(vy + T.draftAccel * dt, math.max(vy, T.draftMax))
+		self:resetWalls()
+		self.rising = false
+		if not self.drafting then
+			self:emit("updraft")
+		end
+		self.drafting = true
+	else
+		self.drafting = false
+		local g = T.gravity
+		if self.rising and not input.jump and vy > 0 then
+			g += T.shortHopGravity
+		end
+		vy -= g * dt
+	end
+	if vy <= 0 then
+		self.rising = false
+	end
+
+	local h = flat(self.vel)
+	local limit = math.max(h.Magnitude, T.runSpeed)
+	h += unit(input.move) * T.airAccel * dt
+	if h.Magnitude > limit then
+		h = h.Unit * limit
+	end
+	self.vel = h + UP * vy
+
+	if self:tryZip() then
+		return
+	end
+	local wish = unit(input.move)
+	if vy < 30 and wish:Dot(input.look) > 0.3 and self:tryLedge(wish, T.ledgeReach) then
+		return
+	end
+	if self:tryWallRun(input) or self:tryClimb(input) then
+		return
+	end
+
+	local before = self.pos.Y
+	self:move(dt)
+	if self.vel.Y <= 0 then
+		local hit = self:ground(T.stepHeight + math.max(before - self.pos.Y, 0), 0)
+		if hit then
+			self:land(hit)
+		end
+	end
+end
+
+function Motor:wallJump(input)
+	local n = self.wallNormal
+	local out
+	if input.look:Dot(n) > 0.2 then
+		-- Looking away from the wall: leap where the runner is looking.
+		out = input.look * math.max(self:speed(), 30)
+	else
+		out = flat(self.vel) + n * T.wallJumpOut
+	end
+	self.vel = out
+	self:jumpUp(T.wallJumpUp)
+	self:emit("walljump")
+end
+
+function Motor:stepWallRun(dt, input)
+	local n = self.wallNormal
+	if self.jumpBuffer > 0 then
+		self:wallJump(input)
+		return
+	end
+	local hit = World.ray(self.near, self.pos + UP * 3, -n, T.radius + 1.6)
+	-- The side ray can find a wall a hair before the runner is level with it.
+	local lost = not hit and self.stateTime > 0.1
+	if lost or self.stateTime > T.wallRunTime or input.move.Magnitude < 0.3 or input.crouchPressed then
+		self.coyote, self.rising = T.coyote, false
+		self:set("Air")
+		return
+	end
+	if self:tryLedge(unit(flat(self.vel)), T.ledgeReach) then
+		return
+	end
+	-- Hold the runner a fixed distance from the wall.
+	self.vel = Vector3.new(self.vel.X, self.vel.Y - T.wallRunGravity * dt, self.vel.Z)
+	if hit then
+		self.pos += n * (T.radius + 0.15 - hit.t) * math.min(12 * dt, 1)
+	end
+	local before = self.pos.Y
+	self:move(dt)
+	if self:speed() < T.wallRunMin * 0.5 then
+		self:set("Air")
+		return
+	end
+	if self.vel.Y <= 0 then
+		local floor = self:ground(T.stepHeight + before - self.pos.Y, 0)
+		if floor then
+			self:land(floor)
+		end
+	end
+end
+
+function Motor:stepClimb(dt, input)
+	local n = self.wallNormal
+	if self.jumpBuffer > 0 then
+		self:wallJump(input)
+		return
+	end
+	if input.crouchPressed then
+		self:set("Air")
+		return
+	end
+	self.clinging = input.look:Dot(n) > 0.2 or self.turning > 0
+	if self.clinging and self.cling > 0 then
+		-- Turned round on the wall: hang on briefly to line up the leap.
+		self.cling -= dt
+		self.vel = ZERO
+		return
+	end
+	self.vel = UP * (self.vel.Y - T.climbGravity * dt)
+	if input.move.Magnitude > 0.3 and self:tryLedge(-n, T.ledgeReach) then
+		return
+	end
+	local hit = World.ray(self.near, self.pos + UP * 3, -n, T.radius + 1.4)
+	if not hit or self.vel.Y < -4 or self.clinging or input.move.Magnitude < 0.3 then
+		self:set("Air")
+		return
+	end
+	self:move(dt)
+end
+
+function Motor:stepMantle(dt)
+	local m = self.mantle
+	local a = math.min(self.stateTime / m.time, 1)
+	local rise, across = 1 - (1 - a) ^ 2, a ^ 1.5
+	self.pos = Vector3.new(
+		m.from.X + (m.to.X - m.from.X) * across,
+		m.from.Y + (m.to.Y - m.from.Y) * rise,
+		m.from.Z + (m.to.Z - m.from.Z) * across
+	)
+	if a >= 1 then
+		self.vel = m.exit
+		self:resetWalls()
+		self.coyote, self.rising = T.coyote, false
+		self:set("Air")
+	end
+end
+
+function Motor:stepZip(dt)
+	local z = self.zip
+	z.speed = math.min(z.speed + 35 * dt, T.zipMax)
+	z.s += z.speed * dt
+	self.vel = z.dir * z.speed
+	self.pos = z.a + z.dir * math.min(z.s, z.len) - UP * T.zipHang
+	if self.jumpBuffer > 0 then
+		self.zipCooldown = 0.5
+		self:jumpUp(26)
+	elseif z.s >= z.len then
+		self.zipCooldown = 0.5
+		self.vel, self.coyote = flat(self.vel), 0
+		self:set("Air")
+	end
+end
+
+function Motor:step(dt, input)
+	if self.dead then
+		return
+	end
+	self.time += dt
+	self.stateTime += dt
+	for _, k in { "jumpBuffer", "coyote", "rollBuffer", "stun", "zipCooldown" } do
+		self[k] = math.max(self[k] - dt, 0)
+	end
+	self.turning = math.max((self.turning or 0) - dt, 0)
+	if input.jumpPressed then
+		self.jumpBuffer = T.jumpBuffer
+	end
+	if input.crouchPressed then
+		self.rollBuffer = T.rollWindow
+	end
+	if input.turnPressed then
+		self.turning = 0.3
+	end
+	self.near = self.world:near(self.pos + UP * 3, 10)
+	self["step" .. self.state](self, dt, input)
+	if self.pos.Y < self.killY and not self.dead then
+		self.dead = true
+		self:emit("dead")
+	end
+end
+
+return Motor
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="4">
+        <Properties>
+          <string name="Name">World</string>
+          <string name="Source"><![CDATA[-- Collision world made of oriented boxes. It uses only Vector3/CFrame maths, so
+-- the same code runs in the game and in the command-line tests.
+
+local World = {}
+World.__index = World
+
+local EPS = 1e-6
+
+function World.new(boxes)
+	local solids, drafts = {}, {}
+	for _, b in boxes do
+		local entry = {
+			cf = b.cf,
+			pos = b.cf.Position,
+			half = b.size / 2,
+			radius = b.size.Magnitude / 2,
+			kind = b.kind,
+		}
+		if b.kind == "updraft" then
+			table.insert(drafts, entry)
+		elseif b.solid ~= false then
+			table.insert(solids, entry)
+		end
+	end
+	return setmetatable({ solids = solids, drafts = drafts }, World)
+end
+
+local function distanceTo(box, p)
+	local l, h = box.cf:PointToObjectSpace(p), box.half
+	local x = math.max(math.abs(l.X) - h.X, 0)
+	local y = math.max(math.abs(l.Y) - h.Y, 0)
+	local z = math.max(math.abs(l.Z) - h.Z, 0)
+	return math.sqrt(x * x + y * y + z * z)
+end
+
+-- Solid boxes within `r` of `p`.
+function World:near(p, r)
+	local out = {}
+	for _, b in self.solids do
+		if (b.pos - p).Magnitude <= b.radius + r and distanceTo(b, p) <= r then
+			table.insert(out, b)
+		end
+	end
+	return out
+end
+
+function World:inUpdraft(p)
+	for _, b in self.drafts do
+		if distanceTo(b, p) <= 0 then
+			return true
+		end
+	end
+	return false
+end
+
+-- Nearest hit along origin + dir * t for 0 <= t <= length (dir is a unit vector).
+-- The second result is true when the ray starts inside a box; that box is skipped.
+function World.ray(boxes, origin, dir, length)
+	local best, inside = nil, false
+	for _, b in boxes do
+		local o, d, h = b.cf:PointToObjectSpace(origin), b.cf:VectorToObjectSpace(dir), b.half
+		local tmin, tmax, axis, sign, miss = -math.huge, math.huge, 1, 1, false
+		for i = 1, 3 do
+			local oi = if i == 1 then o.X elseif i == 2 then o.Y else o.Z
+			local di = if i == 1 then d.X elseif i == 2 then d.Y else d.Z
+			local hi = if i == 1 then h.X elseif i == 2 then h.Y else h.Z
+			if math.abs(di) < EPS then
+				if math.abs(oi) > hi then
+					miss = true
+					break
+				end
+			else
+				local t1, t2 = (-hi - oi) / di, (hi - oi) / di
+				if t1 > t2 then
+					t1, t2 = t2, t1
+				end
+				if t1 > tmin then
+					tmin, axis, sign = t1, i, if di > 0 then -1 else 1
+				end
+				tmax = math.min(tmax, t2)
+			end
+		end
+		if not miss and tmin <= tmax and tmax >= 0 then
+			if tmin < 0 then
+				inside = true
+			elseif tmin <= length and (not best or tmin < best.t) then
+				local n = Vector3.new(
+					if axis == 1 then sign else 0,
+					if axis == 2 then sign else 0,
+					if axis == 3 then sign else 0
+				)
+				best = { t = tmin, normal = b.cf:VectorToWorldSpace(n), point = origin + dir * tmin, box = b }
+			end
+		end
+	end
+	return best, inside
+end
+
+-- How far a sphere must move to leave the box: depth and world normal, or nil.
+function World.overlap(box, center, r)
+	local l, h = box.cf:PointToObjectSpace(center), box.half
+	local c = Vector3.new(
+		math.clamp(l.X, -h.X, h.X),
+		math.clamp(l.Y, -h.Y, h.Y),
+		math.clamp(l.Z, -h.Z, h.Z)
+	)
+	local diff = l - c
+	local dist = diff.Magnitude
+	if dist >= r then
+		return nil
+	end
+	if dist > EPS then
+		return r - dist, box.cf:VectorToWorldSpace(diff / dist)
+	end
+	-- Centre is inside: leave through the nearest face.
+	local dx, dy, dz = h.X - math.abs(l.X), h.Y - math.abs(l.Y), h.Z - math.abs(l.Z)
+	local n, depth
+	if dx <= dy and dx <= dz then
+		n, depth = Vector3.new(if l.X < 0 then -1 else 1, 0, 0), dx
+	elseif dz <= dy then
+		n, depth = Vector3.new(0, 0, if l.Z < 0 then -1 else 1), dz
+	else
+		n, depth = Vector3.new(0, if l.Y < 0 then -1 else 1, 0), dy
+	end
+	return depth + r, box.cf:VectorToWorldSpace(n)
+end
+
+return World
+]]></string>
+        </Properties>
+      </Item>
+    </Item>
+  </Item>
+  <Item class="ServerScriptService" referent="5">
+    <Properties>
+      <string name="Name">ServerScriptService</string>
+    </Properties>
+    <Item class="Folder" referent="6">
+      <Properties>
+        <string name="Name">Server</string>
+      </Properties>
+      <Item class="Script" referent="7">
+        <Properties>
+          <string name="Name">Main</string>
+          <token name="RunContext">0</token>
+          <string name="Source"><![CDATA[-- Builds the courses, keeps players out of each other's way and stores best times.
+local DataStoreService = game:GetService("DataStoreService")
+local PhysicsService = game:GetService("PhysicsService")
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Levels = require(ReplicatedStorage.Shared.Levels)
+local Scenery = require(script.Parent.Scenery)
+
+-- The client does its own collision, so runners touch nothing in the physics engine.
+PhysicsService:RegisterCollisionGroup("Runner")
+for _, group in PhysicsService:GetRegisteredCollisionGroups() do
+	PhysicsService:CollisionGroupSetCollidable("Runner", group.name, false)
+end
+
+local remotes = Instance.new("Folder")
+remotes.Name = "Remotes"
+local startRun = Instance.new("RemoteEvent")
+startRun.Name = "StartRun"
+startRun.Parent = remotes
+local finishRun = Instance.new("RemoteFunction")
+finishRun.Name = "FinishRun"
+finishRun.Parent = remotes
+local getBests = Instance.new("RemoteFunction")
+getBests.Name = "GetBests"
+getBests.Parent = remotes
+
+Scenery.build(Levels)
+remotes.Parent = ReplicatedStorage
+
+-- Best times ------------------------------------------------------------
+-- Unpublished places have no data store; times then last for the session.
+local storeOk, store = pcall(function()
+	return DataStoreService:GetDataStore("BestTimes_v1")
+end)
+local bests = {} -- [player] = { ["1"] = seconds, ... } once loaded
+local runs = {} -- [player] = { level, startedAt }
+
+local function load(player)
+	local data = {}
+	if storeOk then
+		local ok, saved = pcall(store.GetAsync, store, tostring(player.UserId))
+		if ok and type(saved) == "table" then
+			data = saved
+		end
+	end
+	if player.Parent then
+		bests[player] = data
+	end
+end
+
+local function save(player, key, time)
+	if not storeOk then
+		return
+	end
+	local ok, err = pcall(store.UpdateAsync, store, tostring(player.UserId), function(old)
+		old = if type(old) == "table" then old else {}
+		if not old[key] or time < old[key] then
+			old[key] = time
+		end
+		return old
+	end)
+	if not ok then
+		warn("Best time not saved: " .. tostring(err))
+	end
+end
+
+startRun.OnServerEvent:Connect(function(player, id)
+	if type(id) == "number" and Levels[id] then
+		runs[player] = { level = id, startedAt = os.clock() }
+	end
+end)
+
+-- The client reports its own time, so check it against the server's clock.
+finishRun.OnServerInvoke = function(player, id, time)
+	local run, mine = runs[player], bests[player]
+	runs[player] = nil
+	if not run or not mine or run.level ~= id or type(time) ~= "number" or time ~= time then
+		return nil
+	end
+	local level = Levels[id]
+	local elapsed = os.clock() - run.startedAt
+	if time < level.medals.gold * 0.4 or time > elapsed + 1 or time < elapsed - 5 then
+		return nil
+	end
+	local key = tostring(id)
+	local previous = mine[key]
+	local isBest = not previous or time < previous
+	if isBest then
+		mine[key] = time
+		task.spawn(save, player, key, time)
+	end
+	return { best = mine[key], isBest = isBest, previous = previous }
+end
+
+getBests.OnServerInvoke = function(player)
+	local deadline = os.clock() + 8
+	while not bests[player] and player.Parent and os.clock() < deadline do
+		task.wait(0.1)
+	end
+	return bests[player] or {}
+end
+
+-- Characters ------------------------------------------------------------
+local function onCharacter(character)
+	local function group(part)
+		if part:IsA("BasePart") then
+			part.CollisionGroup = "Runner"
+		end
+	end
+	character.DescendantAdded:Connect(group)
+	for _, d in character:GetDescendants() do
+		group(d)
+	end
+end
+
+local function onPlayer(player)
+	player.CameraMode = Enum.CameraMode.LockFirstPerson
+	player.CharacterAdded:Connect(onCharacter)
+	if player.Character then
+		onCharacter(player.Character)
+	end
+	load(player)
+end
+
+Players.PlayerAdded:Connect(onPlayer)
+for _, player in Players:GetPlayers() do
+	task.spawn(onPlayer, player)
+end
+Players.PlayerRemoving:Connect(function(player)
+	bests[player], runs[player] = nil, nil
+end)
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="8">
+        <Properties>
+          <string name="Name">Scenery</string>
+          <string name="Source"><![CDATA[-- Turns course data into parts, and adds the sea, sky, turbines and skyline.
+local Lighting = game:GetService("Lighting")
+
+local Scenery = {}
+
+local C = {
+	tower = Color3.fromRGB(62, 58, 92),
+	roof = Color3.fromRGB(104, 98, 138),
+	slab = Color3.fromRGB(88, 82, 122),
+	barrier = Color3.fromRGB(46, 130, 128),
+	guide = Color3.fromRGB(214, 128, 66),
+	lip = Color3.fromRGB(255, 168, 92),
+	window = Color3.fromRGB(255, 206, 140),
+	mint = Color3.fromRGB(132, 240, 208),
+	sea = Color3.fromRGB(28, 44, 78),
+	turbine = Color3.fromRGB(196, 190, 214),
+	far = Color3.fromRGB(70, 62, 104),
+}
+
+local function part(parent, name, cf, size, color, material)
+	local p = Instance.new("Part")
+	p.Name = name
+	p.Anchored = true
+	p.CanCollide = false
+	p.CanTouch = false
+	p.CanQuery = false
+	p.TopSurface = Enum.SurfaceType.Smooth
+	p.BottomSurface = Enum.SurfaceType.Smooth
+	p.Color = color
+	p.Material = material or Enum.Material.SmoothPlastic
+	p.Size = size
+	p.CFrame = cf
+	p.Parent = parent
+	return p
+end
+
+local function glow(parent, name, cf, size, color)
+	local p = part(parent, name, cf, size, color, Enum.Material.Neon)
+	p.CastShadow = false
+	return p
+end
+
+local function tower(parent, box, rng)
+	local s, cf = box.size, box.cf
+	local top = cf * CFrame.new(0, s.Y / 2, 0)
+	part(parent, "Tower", cf * CFrame.new(0, -0.5, 0), Vector3.new(s.X, s.Y - 1, s.Z), C.tower, Enum.Material.Concrete)
+	part(parent, "Roof", top * CFrame.new(0, -0.5, 0), Vector3.new(s.X, 1, s.Z), C.roof)
+	-- Copper lips mark the edges you jump from and land on.
+	for _, side in { -1, 1 } do
+		glow(parent, "Lip", top * CFrame.new(0, -0.25, side * (s.Z / 2 + 0.05)), Vector3.new(s.X, 0.3, 0.1), C.lip)
+	end
+	-- Lit windows on the two sides.
+	for _, side in { -1, 1 } do
+		for row = 1, math.min(math.floor(s.Y / 9), 7) do
+			for z = -s.Z / 2 + 4, s.Z / 2 - 4, 7 do
+				if rng:NextNumber() < 0.4 then
+					glow(
+						parent,
+						"Window",
+						top * CFrame.new(side * (s.X / 2 + 0.05), -row * 9, z),
+						Vector3.new(0.1, 2.5, 3.5),
+						C.window
+					)
+				end
+			end
+		end
+	end
+end
+
+local function updraft(parent, box)
+	local base = box.cf * CFrame.new(0, -box.size.Y / 2, 0)
+	local column = glow(parent, "Updraft", box.cf, box.size, C.mint)
+	column.Transparency = 0.93
+	local vent = part(parent, "Vent", base, Vector3.new(box.size.X, 2, box.size.Z), C.barrier, Enum.Material.DiamondPlate)
+	local wind = Instance.new("ParticleEmitter")
+	wind.Color = ColorSequence.new(C.mint)
+	wind.LightEmission = 0.6
+	wind.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 1),
+		NumberSequenceKeypoint.new(0.2, 0.4),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	wind.Size = NumberSequence.new(0.5)
+	wind.Squash = NumberSequence.new(2)
+	wind.Speed = NumberRange.new(45, 60)
+	wind.Lifetime = NumberRange.new(box.size.Y / 55)
+	wind.Rate = 90
+	wind.EmissionDirection = Enum.NormalId.Top
+	wind.Parent = vent
+end
+
+local function turbine(parent, pos, scale, rng)
+	local hub = CFrame.new(pos + Vector3.new(0, 90 * scale, 0))
+	part(
+		parent,
+		"Mast",
+		CFrame.new(pos + Vector3.new(0, 45 * scale, 4 * scale)),
+		Vector3.new(4, 90, 4) * scale,
+		C.turbine
+	)
+	part(parent, "Nacelle", hub * CFrame.new(0, 0, 3 * scale), Vector3.new(6, 6, 12) * scale, C.turbine)
+	local rotor = Instance.new("Model")
+	rotor.Name = "Rotor"
+	rotor:SetAttribute("Speed", 0.5 + rng:NextNumber() * 0.5)
+	local nose = part(rotor, "Nose", hub * CFrame.new(0, 0, -4 * scale), Vector3.new(5, 5, 3) * scale, C.guide)
+	for i = 0, 2 do
+		local cf = nose.CFrame * CFrame.Angles(0, 0, i * math.pi * 2 / 3) * CFrame.new(0, 24 * scale, 0)
+		part(rotor, "Blade", cf, Vector3.new(4, 46, 0.8) * scale, C.turbine)
+	end
+	rotor.PrimaryPart = nose
+	rotor.Parent = parent
+end
+
+local function course(root, level)
+	local folder = Instance.new("Folder")
+	folder.Name = level.name
+	local rng = Random.new(level.id * 97)
+	for _, box in level.boxes do
+		if box.kind == "tower" then
+			tower(folder, box, rng)
+		elseif box.kind == "updraft" then
+			updraft(folder, box)
+		elseif box.kind == "guide" then
+			part(folder, "Guide", box.cf, box.size, C.guide, Enum.Material.Metal)
+		elseif box.kind == "barrier" then
+			part(folder, "Pipe", box.cf, box.size, C.barrier, Enum.Material.Metal)
+			glow(
+				folder,
+				"PipeEdge",
+				box.cf * CFrame.new(0, -box.size.Y / 2 + 0.2, box.size.Z / 2 + 0.05),
+				Vector3.new(box.size.X, 0.4, 0.1),
+				C.lip
+			)
+		else
+			part(folder, "Slab", box.cf, box.size, C.slab, Enum.Material.Metal)
+		end
+	end
+	for _, z in level.zips do
+		local mid, len = (z.a + z.b) / 2, (z.b - z.a).Magnitude
+		glow(folder, "Cable", CFrame.lookAt(mid, z.b), Vector3.new(0.25, 0.25, len), C.lip)
+		for _, e in { z.a, z.b } do
+			part(folder, "Pylon", CFrame.new(e + Vector3.new(0, 1, 0)), Vector3.new(5, 0.6, 0.6), C.guide)
+		end
+	end
+
+	-- Turbines and skyline on both sides of the route, clear of it.
+	local lo, hi = Vector3.one * math.huge, Vector3.one * -math.huge
+	for _, box in level.boxes do
+		lo, hi = lo:Min(box.cf.Position), hi:Max(box.cf.Position)
+	end
+	local sea = level.origin.Y - 74
+	for z = lo.Z - 150, hi.Z + 100, 130 do
+		for _, side in { -1, 1 } do
+			local edge = if side < 0 then lo.X else hi.X
+			turbine(
+				folder,
+				Vector3.new(edge + side * (110 + rng:NextNumber() * 90), sea, z + rng:NextNumber() * 50),
+				0.9 + rng:NextNumber() * 0.7,
+				rng
+			)
+			for _ = 1, 3 do
+				local w, h = 24 + rng:NextNumber() * 40, 40 + rng:NextNumber() * 110
+				part(
+					folder,
+					"Skyline",
+					CFrame.new(edge + side * (260 + rng:NextNumber() * 200), sea + h / 2, z + rng:NextNumber() * 120),
+					Vector3.new(w, h, w),
+					C.far
+				)
+			end
+		end
+	end
+	folder.Parent = root
+end
+
+local function sky()
+	Lighting.ClockTime = 18.1
+	Lighting.GeographicLatitude = 20
+	Lighting.Brightness = 2.4
+	Lighting.Ambient = Color3.fromRGB(92, 80, 120)
+	Lighting.OutdoorAmbient = Color3.fromRGB(132, 112, 158)
+	Lighting.EnvironmentDiffuseScale = 0.6
+	Lighting.EnvironmentSpecularScale = 0.6
+	local air = Instance.new("Atmosphere")
+	air.Density = 0.32
+	air.Offset = 0.2
+	air.Color = Color3.fromRGB(236, 168, 150)
+	air.Decay = Color3.fromRGB(88, 70, 130)
+	air.Glare = 0.4
+	air.Haze = 1.8
+	air.Parent = Lighting
+	local bloom = Instance.new("BloomEffect")
+	bloom.Intensity = 0.5
+	bloom.Size = 20
+	bloom.Threshold = 1.4
+	bloom.Parent = Lighting
+end
+
+function Scenery.build(levels)
+	sky()
+	local root = Instance.new("Folder")
+	root.Name = "Courses"
+	for _, level in ipairs(levels) do
+		course(root, level)
+		-- Parts are at most 2048 studs wide, so each course gets its own stretch of sea.
+		for z = 0, 1 do
+			part(
+				root,
+				"Sea",
+				CFrame.new(level.origin + Vector3.new(0, levels.SeaLevel - 2, 700 - z * 2000)),
+				Vector3.new(1500, 2, 2000),
+				C.sea,
+				Enum.Material.Glass
+			).Reflectance = 0.15
+		end
+	end
+	-- Somewhere for characters to appear before the client takes over.
+	local spawn = Instance.new("SpawnLocation")
+	spawn.Anchored = true
+	spawn.CanCollide = false
+	spawn.Transparency = 1
+	spawn.Neutral = true
+	spawn.Duration = 0
+	spawn.CFrame = CFrame.new(levels[1].origin)
+	spawn.Parent = root
+	root.Parent = workspace
+end
+
+return Scenery
+]]></string>
+        </Properties>
+      </Item>
+    </Item>
+  </Item>
+  <Item class="StarterPlayer" referent="9">
+    <Properties>
+      <string name="Name">StarterPlayer</string>
+      <bool name="EnableMouseLockOption">false</bool>
+    </Properties>
+    <Item class="StarterPlayerScripts" referent="10">
+      <Properties>
+        <string name="Name">StarterPlayerScripts</string>
+      </Properties>
+      <Item class="Folder" referent="11">
+        <Properties>
+          <string name="Name">Client</string>
+        </Properties>
+        <Item class="ModuleScript" referent="12">
+          <Properties>
+            <string name="Name">Audio</string>
+            <string name="Source"><![CDATA[-- Sounds that ship inside the Roblox client, so nothing needs uploading.
+local SoundService = game:GetService("SoundService")
+
+local Audio = {}
+local sounds = {}
+
+local FILES = {
+	step = { "rbxasset://sounds/action_footsteps_plastic.mp3", 0.35 },
+	jump = { "rbxasset://sounds/action_jump.mp3", 0.35 },
+	land = { "rbxasset://sounds/action_jump_land.mp3", 0.5 },
+	wind = { "rbxasset://sounds/action_falling.mp3", 0 },
+	swoosh = { "rbxasset://sounds/swoosh.wav", 0.35 },
+	ping = { "rbxasset://sounds/electronicpingshort.wav", 0.4 },
+}
+
+function Audio.start()
+	for name, def in FILES do
+		local s = Instance.new("Sound")
+		s.Name = name
+		s.SoundId = def[1]
+		s.Volume = def[2]
+		s.Parent = SoundService
+		sounds[name] = s
+	end
+	sounds.wind.Looped = true
+	sounds.wind:Play()
+	sounds.step.Looped = true
+end
+
+function Audio.play(name, pitch)
+	local s = sounds[name]
+	s.PlaybackSpeed = pitch or 1
+	s.TimePosition = 0
+	s:Play()
+end
+
+local EVENTS = {
+	jump = { "jump", 1 },
+	walljump = { "swoosh", 1.2 },
+	land = { "land", 1.1 },
+	roll = { "swoosh", 0.8 },
+	hardland = { "land", 0.6 },
+	slide = { "swoosh", 0.7 },
+	vault = { "swoosh", 1.3 },
+	mantle = { "swoosh", 1 },
+	zip = { "ping", 0.8 },
+	updraft = { "swoosh", 0.55 },
+	dead = { "land", 0.45 },
+}
+
+function Audio.event(name)
+	local e = EVENTS[name]
+	if e then
+		Audio.play(e[1], e[2])
+	end
+end
+
+function Audio.update(motor, active)
+	local speed = motor.vel.Magnitude
+	sounds.wind.Volume = if active then math.clamp((speed - 22) / 60, 0, 0.6) else 0
+	sounds.wind.PlaybackSpeed = 0.8 + math.clamp(speed / 120, 0, 0.6)
+	local stepping = active and motor:speed() > 3 and (motor.state == "Ground" or motor.state == "WallRun")
+	if stepping ~= sounds.step.Playing then
+		sounds.step.Playing = stepping
+	end
+	sounds.step.PlaybackSpeed = 0.9 + motor:speed() / 45
+end
+
+return Audio
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="ModuleScript" referent="13">
+          <Properties>
+            <string name="Name">Body</string>
+            <string name="Source"><![CDATA[-- Takes the Roblox character over: no Humanoid physics, just a body that is
+-- placed where the motor says, with animations other players can see.
+local Body = {}
+Body.__index = Body
+
+-- Roblox's stock R15 animations.
+local ANIMATIONS = {
+	idle = "rbxassetid://507766388",
+	run = "rbxassetid://507767714",
+	jump = "rbxassetid://507765000",
+	fall = "rbxassetid://507767968",
+	climb = "rbxassetid://507765644",
+}
+local FOR_STATE = {
+	Air = "fall",
+	WallRun = "run",
+	Climb = "climb",
+	Mantle = "climb",
+	Slide = "jump",
+	Zip = "fall",
+}
+
+function Body.new(character)
+	local humanoid = character:WaitForChild("Humanoid", 10)
+	local root = character:WaitForChild("HumanoidRootPart", 10)
+	if not humanoid or not root then
+		return nil
+	end
+	humanoid.PlatformStand = true
+	humanoid.AutoRotate = false
+	humanoid.BreakJointsOnDeath = false
+	local animate = character:FindFirstChild("Animate")
+	if animate then
+		animate.Enabled = false
+	end
+	for _, name in { "Running", "Jumping", "Landing", "FreeFalling", "Climbing", "GettingUp" } do
+		local sound = root:FindFirstChild(name)
+		if sound and sound:IsA("Sound") then
+			sound.Volume = 0
+		end
+	end
+
+	local self = setmetatable({ humanoid = humanoid, root = root, tracks = {} }, Body)
+	local r15 = humanoid.RigType == Enum.HumanoidRigType.R15
+	self.hip = if r15 then humanoid.HipHeight + root.Size.Y / 2 else 3
+	if r15 then
+		local animator = humanoid:WaitForChild("Animator", 5)
+		for name, id in pairs(if animator then ANIMATIONS else {}) do
+			local animation = Instance.new("Animation")
+			animation.AnimationId = id
+			local ok, track = pcall(animator.LoadAnimation, animator, animation)
+			if ok then
+				track.Looped = true
+				track.Priority = Enum.AnimationPriority.Movement
+				self.tracks[name] = track
+			end
+		end
+	end
+	return self
+end
+
+function Body:animate(name, speed)
+	local track = self.tracks[name]
+	if track ~= self.playing then
+		if self.playing then
+			self.playing:Stop(0.12)
+		end
+		if track then
+			track:Play(0.12)
+		end
+		self.playing = track
+	end
+	if track then
+		track:AdjustSpeed(speed)
+	end
+end
+
+function Body:update(motor, pos, look)
+	if not self.root.Parent then
+		return
+	end
+	local at = pos + Vector3.new(0, self.hip, 0)
+	local cf = CFrame.lookAt(at, at + look)
+	if motor.state == "Slide" then
+		cf = cf * CFrame.new(0, -self.hip * 0.6, 0) * CFrame.Angles(math.rad(60), 0, 0)
+	end
+	self.root.CFrame = cf
+	self.root.AssemblyLinearVelocity = motor.vel
+	self.root.AssemblyAngularVelocity = Vector3.zero
+
+	local speed = motor:speed()
+	if motor.state == "Ground" then
+		self:animate(if speed > 2 then "run" else "idle", if speed > 2 then speed / 18 else 1)
+	else
+		self:animate(FOR_STATE[motor.state], if motor.state == "WallRun" then 1.8 else 1)
+	end
+end
+
+return Body
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="ModuleScript" referent="14">
+          <Properties>
+            <string name="Name">Controls</string>
+            <string name="Source"><![CDATA[-- Keyboard, gamepad and touch input, gathered into one table per frame.
+local GuiService = game:GetService("GuiService")
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+
+local Controls = { onRespawn = nil, onRestart = nil, onMenu = nil }
+
+local KEYS = {
+	[Enum.KeyCode.Space] = "jump",
+	[Enum.KeyCode.ButtonA] = "jump",
+	[Enum.KeyCode.LeftShift] = "crouch",
+	[Enum.KeyCode.LeftControl] = "crouch",
+	[Enum.KeyCode.C] = "crouch",
+	[Enum.KeyCode.ButtonB] = "crouch",
+	[Enum.KeyCode.ButtonL2] = "crouch",
+	[Enum.KeyCode.Q] = "turn",
+	[Enum.KeyCode.ButtonX] = "turn",
+	[Enum.KeyCode.R] = "respawn",
+	[Enum.KeyCode.ButtonY] = "respawn",
+	[Enum.KeyCode.T] = "restart",
+	[Enum.KeyCode.DPadUp] = "restart",
+	[Enum.KeyCode.M] = "menu",
+	[Enum.KeyCode.DPadDown] = "menu",
+}
+
+local held = {} -- [action] = number of keys holding it
+local pressed = {}
+
+local function press(action)
+	held[action] = (held[action] or 0) + 1
+	pressed[action] = true
+	local callback = if action == "respawn"
+		then Controls.onRespawn
+		elseif action == "restart" then Controls.onRestart
+		elseif action == "menu" then Controls.onMenu
+		else nil
+	if callback then
+		callback()
+	end
+end
+
+local function release(action)
+	held[action] = math.max((held[action] or 0) - 1, 0)
+end
+
+local moveVector = function()
+	return Vector3.zero
+end
+
+local function touchButtons(playerGui)
+	local gui = Instance.new("ScreenGui")
+	gui.Name = "TouchActions"
+	gui.ResetOnSpawn = false
+	gui.DisplayOrder = 5
+	local function button(text, action, x, y, size)
+		local b = Instance.new("TextButton")
+		b.Text = text
+		b.Font = Enum.Font.GothamBold
+		b.TextSize = 15
+		b.TextColor3 = Color3.fromRGB(255, 240, 224)
+		b.BackgroundColor3 = Color3.fromRGB(46, 40, 74)
+		b.BackgroundTransparency = 0.35
+		b.AnchorPoint = Vector2.new(1, 1)
+		b.Position = UDim2.new(1, x, 1, y)
+		b.Size = UDim2.fromOffset(size, size)
+		local round = Instance.new("UICorner")
+		round.CornerRadius = UDim.new(1, 0)
+		round.Parent = b
+		b.Parent = gui
+		b.InputBegan:Connect(function(input)
+			if input.UserInputType ~= Enum.UserInputType.Touch then
+				return
+			end
+			press(action)
+			-- Follow this finger, so sliding off the button still lets go.
+			local conn
+			conn = UserInputService.InputEnded:Connect(function(ended)
+				if ended == input then
+					conn:Disconnect()
+					release(action)
+				end
+			end)
+		end)
+	end
+	button("JUMP", "jump", -28, -36, 92)
+	button("SLIDE", "crouch", -130, -28, 76)
+	button("TURN", "turn", -32, -140, 64)
+	button("RETRY", "respawn", -32, -214, 56)
+	gui.Parent = playerGui
+
+	-- Roblox's own jump button would sit under ours.
+	task.spawn(function()
+		local touchGui = playerGui:WaitForChild("TouchGui", 20)
+		local jump = touchGui and touchGui:FindFirstChild("JumpButton", true)
+		if jump then
+			jump.Visible = false
+			jump:GetPropertyChangedSignal("Visible"):Connect(function()
+				jump.Visible = false
+			end)
+		end
+	end)
+	return gui
+end
+
+function Controls.start()
+	local player = Players.LocalPlayer
+	task.spawn(function()
+		local module = player:WaitForChild("PlayerScripts"):WaitForChild("PlayerModule")
+		local controls = require(module):GetControls()
+		moveVector = function()
+			return controls:GetMoveVector()
+		end
+	end)
+	UserInputService.InputBegan:Connect(function(input, processed)
+		local action = KEYS[input.KeyCode]
+		-- Roblox's default scripts also bind jump, which marks it as processed.
+		if action and not UserInputService:GetFocusedTextBox() and not GuiService.MenuIsOpen then
+			if not processed or action == "jump" then
+				press(action)
+			end
+		end
+	end)
+	UserInputService.InputEnded:Connect(function(input)
+		local action = KEYS[input.KeyCode]
+		if action then
+			release(action)
+		end
+	end)
+	UserInputService.WindowFocusReleased:Connect(function()
+		table.clear(held)
+	end)
+	if UserInputService.TouchEnabled then
+		Controls.touchGui = touchButtons(player:WaitForChild("PlayerGui"))
+	end
+end
+
+function Controls.clear()
+	table.clear(held)
+	table.clear(pressed)
+end
+
+-- Movement is relative to where the camera looks. Presses are reported once.
+function Controls.read(look)
+	local v = moveVector()
+	local right = look:Cross(Vector3.yAxis)
+	local move = look * -v.Z + right * v.X
+	local input = {
+		look = look,
+		move = if move.Magnitude > 1 then move.Unit else move,
+		jump = (held.jump or 0) > 0,
+		crouch = (held.crouch or 0) > 0,
+		jumpPressed = pressed.jump == true,
+		crouchPressed = pressed.crouch == true,
+		turnPressed = pressed.turn == true,
+	}
+	table.clear(pressed)
+	return input
+end
+
+return Controls
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="ModuleScript" referent="15">
+          <Properties>
+            <string name="Name">Hands</string>
+            <string name="Source"><![CDATA[-- Gloved hands in front of the camera, posed from what the runner is doing.
+local Hands = {}
+Hands.__index = Hands
+
+local SLEEVE = Color3.fromRGB(46, 130, 128)
+local GLOVE = Color3.fromRGB(70, 56, 52)
+local BAND = Color3.fromRGB(255, 168, 92)
+
+local function piece(parent, size, color)
+	local p = Instance.new("Part")
+	p.Anchored = true
+	p.CanCollide = false
+	p.CanTouch = false
+	p.CanQuery = false
+	p.CastShadow = false
+	p.Material = Enum.Material.Fabric
+	p.Size = size
+	p.Color = color
+	p.Parent = parent
+	return p
+end
+
+function Hands.new()
+	local model = Instance.new("Model")
+	model.Name = "Hands"
+	local self = setmetatable({ model = model, arms = {}, phase = 0 }, Hands)
+	for _, side in { -1, 1 } do
+		table.insert(self.arms, {
+			side = side,
+			sleeve = piece(model, Vector3.new(0.42, 0.42, 1.5), SLEEVE),
+			band = piece(model, Vector3.new(0.46, 0.46, 0.12), BAND),
+			glove = piece(model, Vector3.new(0.4, 0.3, 0.55), GLOVE),
+			offset = CFrame.new(side, -3, -1),
+		})
+	end
+	model.Parent = workspace.CurrentCamera
+	return self
+end
+
+-- Where the wrist is relative to the camera. side: -1 left, 1 right.
+local function pose(motor, side, phase)
+	local state, t = motor.state, motor.stateTime
+	local swing = math.sin(phase + (if side > 0 then math.pi else 0))
+	if state == "Ground" then
+		local a = math.clamp(motor:speed() / 40, 0, 1)
+		return CFrame.new(side * (0.95 - 0.2 * a), -1.35 + 0.35 * a * math.max(swing, 0), -1.3 - 0.55 * a * swing)
+			* CFrame.Angles(0.3 + 0.5 * a * math.max(swing, 0), side * 0.25, 0)
+	elseif state == "Slide" then
+		return CFrame.new(side * 1.25, if side > 0 then -0.9 else -1.3, -1.2) * CFrame.Angles(0.2, -side * 0.4, side * 0.3)
+	elseif state == "WallRun" then
+		if side == motor.wallSide then
+			return CFrame.new(side * 1.25, -0.25 + 0.1 * swing, -1.5) * CFrame.Angles(0.7, -side * 0.7, 0)
+		end
+		return CFrame.new(side * 1.05, -1.1 + 0.2 * swing, -1.3 - 0.3 * swing) * CFrame.Angles(0.4, side * 0.2, 0)
+	elseif state == "Climb" then
+		local reach = math.sin(t * 14 + (if side > 0 then math.pi else 0))
+		return CFrame.new(side * 0.65, 0.1 + 0.45 * reach, -1.35) * CFrame.Angles(1.1, 0, 0)
+	elseif state == "Mantle" then
+		local a = math.clamp(t / motor.mantle.time, 0, 1)
+		return CFrame.new(side * 0.7, 0.2 - 1.5 * a, -1.5) * CFrame.Angles(0.5 - 0.6 * a, side * 0.15, 0)
+	elseif state == "Zip" then
+		return CFrame.new(side * 0.28, 1, -0.95) * CFrame.Angles(1.3, 0, 0)
+	end
+	-- Air: arms spread, and windmill a little in a long fall.
+	local fall = math.clamp(-motor.vel.Y / 70, 0, 1)
+	local flail = math.sin(motor.time * 11 + side) * fall
+	return CFrame.new(side * (1.05 + 0.25 * fall), -1 + 0.4 * flail, -1.4) * CFrame.Angles(0.4 + 0.3 * flail, -side * 0.2, 0)
+end
+
+function Hands:update(dt, camera, motor)
+	self.phase += dt * math.clamp(motor:speed() * 0.34, 0, 14)
+	local k = 1 - math.exp(-16 * dt)
+	for _, arm in self.arms do
+		arm.offset = arm.offset:Lerp(pose(motor, arm.side, self.phase), k)
+		local wrist = camera * arm.offset
+		arm.glove.CFrame = wrist * CFrame.new(0, 0, -0.25)
+		arm.band.CFrame = wrist * CFrame.new(0, 0, 0.08)
+		arm.sleeve.CFrame = wrist * CFrame.new(0, 0, 0.85)
+	end
+end
+
+function Hands:show(visible)
+	self.model.Parent = if visible then workspace.CurrentCamera else nil
+end
+
+return Hands
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="ModuleScript" referent="16">
+          <Properties>
+            <string name="Name">Hud</string>
+            <string name="Source"><![CDATA[-- Course menu, in-run display and results.
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local GuiService = game:GetService("GuiService")
+
+local Hud = {}
+
+local INK = Color3.fromRGB(27, 22, 48)
+local PANEL = Color3.fromRGB(52, 45, 82)
+local TEXT = Color3.fromRGB(255, 242, 228)
+local DIM = Color3.fromRGB(190, 180, 212)
+local COPPER = Color3.fromRGB(255, 168, 92)
+local MINT = Color3.fromRGB(132, 240, 208)
+local MEDAL = {
+	gold = Color3.fromRGB(255, 208, 92),
+	silver = Color3.fromRGB(206, 212, 228),
+	bronze = Color3.fromRGB(206, 138, 92),
+}
+
+local function make(class, props, parent)
+	local o = Instance.new(class)
+	for k, v in props do
+		o[k] = v
+	end
+	o.Parent = parent
+	return o
+end
+
+local function label(parent, text, size, color, props)
+	local o = make("TextLabel", {
+		BackgroundTransparency = 1,
+		Font = Enum.Font.GothamBold,
+		Text = text,
+		TextSize = size,
+		TextColor3 = color,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}, parent)
+	for k, v in props or {} do
+		o[k] = v
+	end
+	return o
+end
+
+local function corner(parent, r)
+	make("UICorner", { CornerRadius = UDim.new(0, r) }, parent)
+end
+
+function Hud.format(t)
+	return string.format("%d:%05.2f", t // 60, t % 60)
+end
+
+function Hud.medal(level, t)
+	local m = level.medals
+	return if t <= m.gold then "gold" elseif t <= m.silver then "silver" elseif t <= m.bronze then "bronze" else nil
+end
+
+local gui, menu, play, heading, detail, timer, speedFill, progress, hint, dot, fade
+local cards = {}
+local hintToken = 0
+
+function Hud.start(levels, onPick, onSway)
+	gui = make("ScreenGui", { Name = "GaleShift", ResetOnSpawn = false, IgnoreGuiInset = true }, Players.LocalPlayer:WaitForChild("PlayerGui"))
+
+	-- In-run display
+	play = make("Frame", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Visible = false }, gui)
+	timer = label(play, "0:00.00", 30, TEXT, {
+		Position = UDim2.new(0.5, 0, 0, 52),
+		AnchorPoint = Vector2.new(0.5, 0),
+		Size = UDim2.fromOffset(200, 34),
+		TextXAlignment = Enum.TextXAlignment.Center,
+		TextStrokeTransparency = 0.7,
+	})
+	progress = label(play, "", 15, MINT, {
+		Position = UDim2.new(0.5, 0, 0, 88),
+		AnchorPoint = Vector2.new(0.5, 0),
+		Size = UDim2.fromOffset(400, 20),
+		TextXAlignment = Enum.TextXAlignment.Center,
+		TextStrokeTransparency = 0.7,
+	})
+	local bar = make("Frame", {
+		AnchorPoint = Vector2.new(0.5, 1),
+		Position = UDim2.new(0.5, 0, 1, -26),
+		Size = UDim2.fromOffset(220, 5),
+		BackgroundColor3 = INK,
+		BackgroundTransparency = 0.4,
+		BorderSizePixel = 0,
+	}, play)
+	corner(bar, 3)
+	speedFill = make("Frame", { Size = UDim2.fromScale(0, 1), BackgroundColor3 = MINT, BorderSizePixel = 0 }, bar)
+	corner(speedFill, 3)
+	hint = label(play, "", 19, TEXT, {
+		AnchorPoint = Vector2.new(0.5, 0),
+		Position = UDim2.new(0.5, 0, 0.72, 0),
+		Size = UDim2.new(0.8, 0, 0, 48),
+		TextWrapped = true,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		TextStrokeTransparency = 0.5,
+		TextTransparency = 1,
+	})
+	dot = make("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(4, 4),
+		BackgroundColor3 = TEXT,
+		BackgroundTransparency = 0.3,
+		BorderSizePixel = 0,
+	}, play)
+	corner(dot, 2)
+
+	-- Menu. Modal frees the mouse while it is open.
+	menu = make("TextButton", {
+		Size = UDim2.fromScale(1, 1),
+		BackgroundColor3 = INK,
+		BackgroundTransparency = 0.25,
+		AutoButtonColor = false,
+		Selectable = false,
+		Text = "",
+		Modal = true,
+	}, gui)
+	local box = make("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(780, 430),
+		BackgroundTransparency = 1,
+	}, menu)
+	local scale = make("UIScale", {}, box)
+	local function fit()
+		local s = workspace.CurrentCamera.ViewportSize
+		scale.Scale = math.clamp(math.min(s.X / 830, s.Y / 470), 0.4, 1.5)
+	end
+	workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(fit)
+	fit()
+	heading = label(box, "GALE SHIFT", 50, TEXT, { Size = UDim2.new(1, 0, 0, 54) })
+	detail = label(box, "", 18, DIM, { Position = UDim2.fromOffset(2, 58), Size = UDim2.new(1, 0, 0, 24) })
+
+	for i, level in ipairs(levels) do
+		local card = make("TextButton", {
+			Position = UDim2.fromOffset((i - 1) * 265, 106),
+			Size = UDim2.fromOffset(250, 210),
+			BackgroundColor3 = PANEL,
+			Text = "",
+		}, box)
+		corner(card, 12)
+		make("Frame", {
+			Position = UDim2.fromOffset(18, 20),
+			Size = UDim2.fromOffset(34, 4),
+			BackgroundColor3 = COPPER,
+			BorderSizePixel = 0,
+		}, card)
+		label(card, level.name, 24, TEXT, { Position = UDim2.fromOffset(18, 34), Size = UDim2.fromOffset(214, 28) })
+		label(card, level.blurb, 15, DIM, {
+			Font = Enum.Font.Gotham,
+			Position = UDim2.fromOffset(18, 66),
+			Size = UDim2.fromOffset(214, 40),
+			TextWrapped = true,
+			TextYAlignment = Enum.TextYAlignment.Top,
+		})
+		local best = label(card, "No time yet", 18, DIM, { Position = UDim2.fromOffset(18, 126), Size = UDim2.fromOffset(214, 24) })
+		label(card, "Gold  " .. Hud.format(level.medals.gold), 14, MEDAL.gold, {
+			Position = UDim2.fromOffset(18, 162),
+			Size = UDim2.fromOffset(214, 20),
+		})
+		card.Activated:Connect(function()
+			onPick(level.id)
+		end)
+		cards[level.id] = { button = card, best = best, level = level }
+	end
+
+	label(box, "WASD move    SPACE jump, climb    SHIFT slide, roll    Q turn round", 15, TEXT, {
+		Position = UDim2.fromOffset(2, 336),
+		Size = UDim2.new(1, 0, 0, 20),
+	})
+	label(box, "R last checkpoint    T restart course    M menu    Gamepad: A jump, B slide, X turn, Y checkpoint", 15, DIM, {
+		Position = UDim2.fromOffset(2, 360),
+		Size = UDim2.new(1, 0, 0, 20),
+	})
+	local sway = make("TextButton", {
+		Position = UDim2.fromOffset(0, 394),
+		Size = UDim2.fromOffset(190, 32),
+		BackgroundColor3 = PANEL,
+		Font = Enum.Font.GothamBold,
+		Text = "Camera sway: on",
+		TextColor3 = TEXT,
+		TextSize = 15,
+	}, box)
+	corner(sway, 8)
+	local on = true
+	sway.Activated:Connect(function()
+		on = not on
+		sway.Text = "Camera sway: " .. (if on then "on" else "off")
+		onSway(on)
+	end)
+
+	fade = make("Frame", {
+		Size = UDim2.fromScale(1, 1),
+		BackgroundColor3 = INK,
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		ZIndex = 10,
+	}, gui)
+end
+
+function Hud.setBests(bests)
+	for id, card in cards do
+		local t = bests[tostring(id)]
+		if t then
+			local medal = Hud.medal(card.level, t)
+			card.best.Text = "Best  " .. Hud.format(t) .. (if medal then "  " .. medal else "")
+			card.best.TextColor3 = if medal then MEDAL[medal] else TEXT
+		end
+	end
+end
+
+function Hud.showMenu(title, text, color)
+	heading.Text = title or "GALE SHIFT"
+	detail.Text = text or "A storm is coming in. Pick a shift and beat it across the rooftops."
+	detail.TextColor3 = color or DIM
+	menu.Visible, play.Visible = true, false
+	if UserInputService.GamepadEnabled then
+		GuiService.SelectedObject = cards[1].button
+	end
+end
+
+function Hud.hideMenu()
+	menu.Visible, play.Visible = false, true
+	GuiService.SelectedObject = nil
+end
+
+function Hud.update(t, speed)
+	timer.Text = Hud.format(t)
+	local a = math.clamp(speed / 55, 0, 1)
+	speedFill.Size = UDim2.fromScale(a, 1)
+	speedFill.BackgroundColor3 = MINT:Lerp(COPPER, math.clamp((speed - 30) / 20, 0, 1))
+end
+
+function Hud.progress(text)
+	progress.Text = text
+end
+
+function Hud.hint(text)
+	hintToken += 1
+	local token = hintToken
+	hint.Text = text or ""
+	TweenService:Create(hint, TweenInfo.new(0.2), { TextTransparency = 0 }):Play()
+	task.delay(5, function()
+		if token == hintToken then
+			TweenService:Create(hint, TweenInfo.new(0.5), { TextTransparency = 1 }):Play()
+		end
+	end)
+end
+
+function Hud.blink()
+	fade.BackgroundTransparency = 0
+	TweenService:Create(fade, TweenInfo.new(0.35), { BackgroundTransparency = 1 }):Play()
+end
+
+Hud.Colors = { mint = MINT, copper = COPPER, medal = MEDAL }
+return Hud
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="LocalScript" referent="17">
+          <Properties>
+            <string name="Name">Main</string>
+            <string name="Source"><![CDATA[-- Runs the game on the client: input -> motor -> body, camera, HUD and course rules.
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Levels = require(Shared:WaitForChild("Levels"))
+local Motor = require(Shared:WaitForChild("Motor"))
+local Audio = require(script.Parent:WaitForChild("Audio"))
+local Body = require(script.Parent:WaitForChild("Body"))
+local Controls = require(script.Parent:WaitForChild("Controls"))
+local Hands = require(script.Parent:WaitForChild("Hands"))
+local Hud = require(script.Parent:WaitForChild("Hud"))
+
+local player = Players.LocalPlayer
+local STEP = 1 / 120
+local BASE_FOV, FAST_FOV = 82, 100
+
+local motors = {}
+for _, level in ipairs(Levels) do
+	motors[level.id] = Motor.new(level.boxes, level.zips, level.killY)
+end
+
+local level, motor = Levels[1], motors[1]
+local body, remotes
+local playing = false
+local checkpoint, clock, runId = 1, 0, 0
+local bests = {}
+local lag, previous = 0, Vector3.zero
+local cam = { roll = 0, dip = 0, dipVel = 0, eye = 4.5, fov = BASE_FOV, turnLeft = 0, sway = true, bob = 0 }
+local respawnAt
+
+local hands = Hands.new()
+
+-- A beam of light over the next checkpoint.
+local beacon = Instance.new("Part")
+beacon.Name = "Beacon"
+beacon.Anchored, beacon.CanCollide, beacon.CanQuery, beacon.CanTouch = true, false, false, false
+beacon.CastShadow = false
+beacon.Material = Enum.Material.Neon
+beacon.Transparency = 0.75
+beacon.Shape = Enum.PartType.Cylinder
+beacon.Size = Vector3.new(160, 1.6, 1.6)
+beacon.Parent = workspace
+
+local function updateBeacon()
+	local nextPoint = level.checkpoints[checkpoint + 1]
+	beacon.Color = if nextPoint then Hud.Colors.mint else Hud.Colors.copper
+	local pos = if nextPoint then nextPoint.pos else level.goal
+	beacon.CFrame = CFrame.new(pos + Vector3.new(0, 80, 0)) * CFrame.Angles(0, 0, math.pi / 2)
+	Hud.progress(string.format("%s   %d / %d", level.name, checkpoint - 1, #level.checkpoints))
+end
+
+local function horizontal(v, fallback)
+	local h = Vector3.new(v.X, 0, v.Z)
+	return if h.Magnitude > 1e-3 then h.Unit else fallback
+end
+
+local function place()
+	local cp = level.checkpoints[checkpoint]
+	motor:reset(cp.pos + Vector3.new(0, 0.1, 0))
+	previous, lag, respawnAt = motor.pos, 0, nil
+	cam.roll, cam.dip, cam.dipVel, cam.turnLeft = 0, 0, 0, 0
+	Controls.clear()
+	-- The default camera keeps whatever direction it finds here.
+	local camera = workspace.CurrentCamera
+	local eye = cp.pos + Vector3.new(0, 4.5, 0)
+	camera.CFrame = CFrame.lookAt(eye, eye + cp.face)
+	Hud.hint(cp.hint)
+	Hud.blink()
+end
+
+local function startCourse(id)
+	level, motor = Levels[id], motors[id]
+	checkpoint, clock = 1, 0
+	runId += 1
+	playing = true
+	hands:show(true)
+	Hud.hideMenu()
+	updateBeacon()
+	place()
+	if remotes then
+		remotes.StartRun:FireServer(id)
+	end
+end
+
+local function openMenu(title, text, color)
+	playing = false
+	hands:show(false)
+	Hud.showMenu(title, text, color)
+end
+
+local function finish()
+	local time, id, thisRun = clock, level.id, runId
+	local medal = Hud.medal(level, time)
+	local line = Hud.format(time) .. (if medal then "   " .. medal .. " medal" else "")
+	local color = if medal then Hud.Colors.medal[medal] else nil
+	Audio.play("ping", 1)
+	openMenu(level.name .. " clear", line, color)
+	task.spawn(function()
+		if not remotes then
+			return
+		end
+		local ok, result = pcall(remotes.FinishRun.InvokeServer, remotes.FinishRun, id, time)
+		if not ok or not result then
+			if not playing and runId == thisRun then
+				Hud.showMenu(level.name .. " clear", line .. "   (time not recorded)", color)
+			end
+			return
+		end
+		bests[tostring(id)] = result.best
+		Hud.setBests(bests)
+		if not playing and runId == thisRun then
+			local extra = if result.isBest
+				then (if result.previous then string.format("   new best, by %.2fs", result.previous - time) else "   first time set")
+				else "   best " .. Hud.format(result.best)
+			Hud.showMenu(level.name .. " clear", line .. extra, color)
+		end
+	end)
+end
+
+local function checkCourse()
+	for i = #level.checkpoints, checkpoint + 1, -1 do
+		local cp = level.checkpoints[i]
+		if Levels.reached(motor.pos, cp.pos) then
+			checkpoint = i
+			Audio.play("ping", 1.4)
+			Hud.hint(cp.hint)
+			updateBeacon()
+			break
+		end
+	end
+	if Levels.reached(motor.pos, level.goal) then
+		finish()
+	end
+end
+
+local function onEvent(name)
+	Audio.event(name)
+	if name == "land" then
+		cam.dipVel -= 5
+	elseif name == "roll" then
+		cam.dipVel -= 22
+	elseif name == "hardland" then
+		cam.dipVel -= 26
+	elseif name == "vault" or name == "mantle" then
+		cam.dipVel -= 6
+	elseif name == "dead" then
+		respawnAt = os.clock() + 0.45
+	end
+end
+
+Controls.onRespawn = function()
+	if playing then
+		place()
+	end
+end
+Controls.onRestart = function()
+	if playing then
+		startCourse(level.id)
+	end
+end
+Controls.onMenu = function()
+	if playing then
+		openMenu()
+	end
+end
+
+-- Quick turn: rotate the camera before Roblox's camera script reads it.
+RunService:BindToRenderStep("QuickTurn", Enum.RenderPriority.Camera.Value - 1, function(dt)
+	if cam.turnLeft > 0 then
+		local a = math.min(cam.turnLeft, math.pi * dt / 0.16)
+		cam.turnLeft -= a
+		local c = workspace.CurrentCamera
+		c.CFrame = CFrame.new(c.CFrame.Position) * CFrame.Angles(0, a, 0) * c.CFrame.Rotation
+	end
+end)
+
+local lastLook = Vector3.new(0, 0, -1)
+RunService:BindToRenderStep("Runner", Enum.RenderPriority.Camera.Value + 1, function(dt)
+	local camera = workspace.CurrentCamera
+	local look = horizontal(camera.CFrame.LookVector, lastLook)
+	lastLook = look
+
+	if playing then
+		local input = Controls.read(look)
+		if input.turnPressed and cam.turnLeft <= 0 then
+			cam.turnLeft = math.pi
+		end
+		clock += dt
+		lag = math.min(lag + dt, 0.1)
+		while lag >= STEP and playing do
+			previous = motor.pos
+			motor:step(STEP, input)
+			lag -= STEP
+			input.jumpPressed, input.crouchPressed, input.turnPressed = false, false, false
+			for _, name in motor.events do
+				onEvent(name)
+			end
+			table.clear(motor.events)
+			checkCourse()
+		end
+		-- Keep presses that arrived on a frame too short for a step.
+		if input.jumpPressed then
+			motor.jumpBuffer = Motor.Tuning.jumpBuffer
+		end
+		if input.crouchPressed then
+			motor.rollBuffer = Motor.Tuning.rollWindow
+		end
+		if input.turnPressed then
+			motor.turning = 0.3
+		end
+		if respawnAt and os.clock() >= respawnAt then
+			place()
+			look = horizontal(camera.CFrame.LookVector, look)
+		end
+		Hud.update(clock, motor:speed())
+	end
+
+	local pos = previous:Lerp(motor.pos, math.clamp(lag / STEP, 0, 1))
+	if body then
+		body:update(motor, pos, look)
+	end
+	Audio.update(motor, playing)
+
+	-- Camera
+	local speed = motor:speed()
+	local ease = 1 - math.exp(-10 * dt)
+	local roll = if motor.state == "WallRun" then motor.wallSide * 0.2 elseif motor.state == "Slide" then 0.06 else 0
+	cam.roll += ((if cam.sway then roll else 0) - cam.roll) * ease
+	cam.eye += ((if motor.low then 1.9 else 4.5) - cam.eye) * ease
+	local wanted = BASE_FOV + (FAST_FOV - BASE_FOV) * math.clamp((motor.vel.Magnitude - 20) / 35, 0, 1)
+	cam.fov += ((if cam.sway then wanted else BASE_FOV) - cam.fov) * (1 - math.exp(-5 * dt))
+	-- Damped spring for landings; small steps keep it stable at low frame rates.
+	local left = math.min(dt, 0.1)
+	while left > 0 do
+		local h = math.min(left, STEP)
+		cam.dipVel += (-160 * cam.dip - 20 * cam.dipVel) * h
+		cam.dip += cam.dipVel * h
+		left -= h
+	end
+	local bob = 0
+	if cam.sway and (motor.state == "Ground" or motor.state == "WallRun") then
+		cam.bob += dt * math.clamp(speed * 0.34, 0, 14)
+		bob = math.sin(cam.bob * 2) * 0.09 * math.clamp(speed / 40, 0, 1)
+	end
+	local eye = pos + Vector3.new(0, cam.eye + bob + (if cam.sway then cam.dip else 0), 0)
+	local view = CFrame.lookAt(eye, eye + camera.CFrame.LookVector)
+	camera.CFrame = view * CFrame.Angles(0, 0, cam.roll)
+	camera.Focus = CFrame.new(eye)
+	camera.FieldOfView = cam.fov
+	if playing then
+		hands:update(dt, camera.CFrame, motor)
+	end
+end)
+
+local function onCharacter(character)
+	body = nil
+	body = Body.new(character)
+end
+
+Audio.start()
+Controls.start()
+Hud.start(Levels, startCourse, function(on)
+	cam.sway = on
+end)
+motor:reset(level.checkpoints[1].pos)
+previous = motor.pos
+openMenu()
+player.CharacterAdded:Connect(onCharacter)
+if player.Character then
+	task.spawn(onCharacter, player.Character)
+end
+
+-- Turbines turn on each client; anchored parts moved here cost no network traffic.
+task.spawn(function()
+	local courses = workspace:WaitForChild("Courses")
+	local rotors = {}
+	local function add(d)
+		if d.Name == "Rotor" and d:IsA("Model") then
+			rotors[d] = true
+		end
+	end
+	courses.DescendantAdded:Connect(add)
+	for _, d in courses:GetDescendants() do
+		add(d)
+	end
+	RunService.Heartbeat:Connect(function(dt)
+		for rotor in rotors do
+			local nose = rotor.PrimaryPart
+			if nose and math.abs(nose.Position.X - level.origin.X) < 700 then
+				rotor:PivotTo(rotor:GetPivot() * CFrame.Angles(0, 0, (rotor:GetAttribute("Speed") or 0.6) * dt))
+			end
+		end
+	end)
+end)
+
+task.spawn(function()
+	remotes = ReplicatedStorage:WaitForChild("Remotes")
+	local ok, saved = pcall(remotes.GetBests.InvokeServer, remotes.GetBests)
+	if ok and type(saved) == "table" then
+		for k, v in saved do
+			bests[k] = math.min(v, bests[k] or math.huge)
+		end
+		Hud.setBests(bests)
+	end
+end)
+]]></string>
+          </Properties>
+        </Item>
+      </Item>
+    </Item>
+  </Item>
+  <Item class="Workspace" referent="18">
+    <Properties>
+      <string name="Name">Workspace</string>
+      <float name="FallenPartsDestroyHeight">-2000</float>
+      <bool name="NeedsPivotMigration">false</bool>
+      <bool name="StreamingEnabled">false</bool>
+    </Properties>
+  </Item>
+</roblox>

@@ -3247,10 +3247,10 @@ local AWAY = CFrame.new(0, -900, 0)
 
 -- Near drops are fine and short; far ones are long and faint, to fill the air.
 local LAYERS = {
-	{ count = 300, reach = 34, inner = 4, above = 26, below = 14, size = Vector3.new(0.045, 0.045, 3.2), transparency = 0.45 },
-	{ count = 260, reach = 95, inner = 32, above = 60, below = 50, size = Vector3.new(0.11, 0.11, 9), transparency = 0.68 },
+	{ count = 150, reach = 34, inner = 4, above = 26, below = 14, size = Vector3.new(0.045, 0.045, 3.2), transparency = 0.45 },
+	{ count = 130, reach = 95, inner = 32, above = 60, below = 50, size = Vector3.new(0.11, 0.11, 9), transparency = 0.68 },
 }
-local SPLASHES = 90
+local SPLASHES = 45
 local SPLASH_LIFE = 0.24
 local STREAMS = 60 -- rising streaks in each updraft
 
@@ -4192,8 +4192,8 @@ return Traffic
         <Item class="ModuleScript" referent="30">
           <Properties>
             <string name="Name">Hands</string>
-            <string name="Source"><![CDATA[-- The runner's arms in front of the camera: jacket sleeves, armoured gloves with
--- jointed fingers, and a wrist strip that shows stamina.
+            <string name="Source"><![CDATA[-- The runner's arms in front of the camera: a robot's plated forearms,
+-- jointed fingers, a wrist strip that shows stamina, and the anchor clip for cables.
 local Hands = {}
 Hands.__index = Hands
 
@@ -4226,17 +4226,24 @@ local function buildArm(model, side)
 	local cylinder = Enum.PartType.Cylinder
 	local along = CFrame.Angles(0, math.pi / 2, 0)
 	local arm = { side = side, offset = CFrame.new(side, -3, -1), curl = 0.5, fixed = {}, fingers = {} }
-	local function fix(part, cf)
-		table.insert(arm.fixed, { part = part, cf = cf })
+	local function fix(part, cf, tint)
+		table.insert(arm.fixed, { part = part, cf = cf, tint = tint })
 		return part
 	end
-	-- Sleeve, widening towards the elbow
-	fix(piece(model, Vector3.new(0.62, 0.36, 0.36), JACKET, M.Fabric, cylinder), CFrame.new(0, 0, 0.5) * along)
-	fix(piece(model, Vector3.new(0.7, 0.43, 0.43), JACKET, M.Fabric, cylinder), CFrame.new(0, -0.01, 1.05) * along)
-	fix(piece(model, Vector3.new(0.9, 0.5, 0.5), JACKET, M.Fabric, cylinder), CFrame.new(0, -0.02, 1.75) * along)
-	fix(piece(model, Vector3.new(0.1, 0.42, 0.42), PANEL, M.Metal, cylinder), CFrame.new(0, 0, 0.2) * along)
-	fix(piece(model, Vector3.new(0.24, 0.06, 0.8), PANEL, M.Metal), CFrame.new(0, 0.2, 0.85))
-	fix(piece(model, Vector3.new(0.05, 0.03, 0.7), FRESH, M.Neon), CFrame.new(side * 0.16, 0.19, 0.85))
+	-- Forearm: two plated shells with a bare rod and pistons between them, then the elbow
+	local shell, dark = "shell", PANEL
+	fix(piece(model, Vector3.new(0.5, 0.36, 0.36), JACKET, M.Metal, cylinder), CFrame.new(0, 0, 0.45) * along, shell)
+	fix(piece(model, Vector3.new(0.34, 0.16, 0.16), PLATE, M.Metal, cylinder), CFrame.new(0, 0, 0.83) * along)
+	for _, x in { -0.13, 0.13 } do
+		fix(piece(model, Vector3.new(0.4, 0.06, 0.06), PLATE, M.Metal, cylinder), CFrame.new(x, -0.02, 0.83) * along)
+	end
+	fix(piece(model, Vector3.new(0.7, 0.44, 0.44), JACKET, M.Metal, cylinder), CFrame.new(0, -0.01, 1.32) * along, shell)
+	fix(piece(model, Vector3.new(0.46, 0.34, 0.34), dark, M.Metal, cylinder), CFrame.new(0, -0.02, 1.8))
+	fix(piece(model, Vector3.new(0.48, 0.14, 0.14), FRESH, M.Neon, cylinder), CFrame.new(0, -0.02, 1.8), "accent")
+	fix(piece(model, Vector3.new(0.08, 0.42, 0.42), dark, M.Metal, cylinder), CFrame.new(0, 0, 0.2) * along)
+	fix(piece(model, Vector3.new(0.05, 0.47, 0.47), dark, M.Metal, cylinder), CFrame.new(0, -0.01, 1) * along)
+	fix(piece(model, Vector3.new(0.2, 0.06, 0.5), dark, M.Metal), CFrame.new(0, 0.22, 1.32))
+	fix(piece(model, Vector3.new(0.05, 0.03, 0.46), FRESH, M.Neon), CFrame.new(side * 0.15, 0.2, 1.32), "accent")
 	-- Wrist display
 	fix(piece(model, Vector3.new(0.3, 0.07, 0.34), GLOVE, M.Metal), CFrame.new(0, 0.2, 0.3))
 	arm.strip = piece(model, Vector3.new(0.22, 0.02, 0.26), FRESH, M.Neon)
@@ -4268,6 +4275,38 @@ local function buildArm(model, side)
 	return arm
 end
 
+-- The anchor clip: a hook for the cable and a grip bar, joined by a line that runs
+-- over the shoulder. A second line goes back to the socket it is kept in.
+local HANG = 6 -- the cable's height above the feet; zipHang in Motor
+local REACH, THROW = 0.14, 0.32 -- seconds: hand behind the back, then up to the cable
+local GRIP = CFrame.new(0.72, -1.12, -1.6)
+local SHOULDER, SOCKET = Vector3.new(1.6, 0.2, -0.35), Vector3.new(0.5, -1.9, 0.7)
+
+local function buildClip(model)
+	local cylinder = Enum.PartType.Cylinder
+	local clip = {
+		bar = piece(model, Vector3.new(0.95, 0.11, 0.11), GLOVE, M.Metal, cylinder),
+		hook = {
+			{ part = piece(model, Vector3.new(0.12, 0.1, 0.7), PLATE, M.Metal), cf = CFrame.new(0, 0.16, 0) },
+			{ part = piece(model, Vector3.new(0.12, 0.5, 0.1), PLATE, M.Metal), cf = CFrame.new(0, -0.08, 0.3) },
+			{ part = piece(model, Vector3.new(0.12, 0.5, 0.1), PLATE, M.Metal), cf = CFrame.new(0, -0.08, -0.3) },
+			{ part = piece(model, Vector3.new(0.14, 0.1, 0.7), FRESH, M.Neon), cf = CFrame.new(0, -0.34, 0) },
+		},
+		lines = {},
+	}
+	for i = 1, 3 do
+		clip.lines[i] = piece(model, Vector3.new(0.05, 0.05, 1), PLATE, M.Metal)
+	end
+	return clip
+end
+
+local function stretch(part, a, b)
+	local d = b - a
+	part.Size = Vector3.new(0.05, 0.05, math.max(d.Magnitude, 0.05))
+	-- Nudged so that a line straight up still has a sideways direction.
+	part.CFrame = CFrame.lookAt((a + b) / 2, b + Vector3.new(0.001, 0, 0.001))
+end
+
 function Hands.new()
 	local model = Instance.new("Model")
 	model.Name = "Hands"
@@ -4275,6 +4314,8 @@ function Hands.new()
 	for _, side in { -1, 1 } do
 		table.insert(self.arms, buildArm(model, side))
 	end
+	self.clip = buildClip(model)
+	self:stow()
 	model.Parent = workspace.CurrentCamera
 	return self
 end
@@ -4319,7 +4360,15 @@ local function pose(motor, side, stride)
 		local a = math.clamp(t / motor.mantle.time, 0, 1)
 		return CFrame.new(side * 0.65, 0.15 - 1.4 * a, -1.4) * CFrame.Angles(0.4 - 0.5 * a, side * 0.2, 0), 0.3
 	elseif state == "Zip" then
-		return CFrame.new(side * 0.26, 0.95, -0.95) * CFrame.Angles(1.35, 0, 0), 1
+		-- Both hands end up on the bar, low and to the right, so the way ahead is clear.
+		if side > 0 then
+			if t < REACH then
+				return CFrame.new(0.75, -1.5, 0.3) * CFrame.Angles(-0.9, 0.3, -0.6), 0.2
+			elseif t < THROW then
+				return CFrame.new(1.75, 0.2, -1.2) * CFrame.Angles(1, 0.1, -0.2), 0.8
+			end
+		end
+		return GRIP * CFrame.new(side * 0.2, 0.05, 0.42) * CFrame.Angles(0.12, if side > 0 then 0.05 else -0.5, 0), 0.95
 	end
 	-- Air: arms spread, and windmill a little in a long fall.
 	local fall = math.clamp(-motor.vel.Y / 70, 0, 1)
@@ -4327,7 +4376,52 @@ local function pose(motor, side, stride)
 	return CFrame.new(side * (1 + 0.25 * fall), -0.9 + 0.4 * flail, -1.35) * CFrame.Angles(0.45 + 0.3 * flail, -side * 0.15, side * 0.2), 0.1
 end
 
-function Hands:update(dt, camera, motor, stride)
+-- Puts the clip away.
+function Hands:stow()
+	if self.clipOut == false then
+		return
+	end
+	self.clipOut = false
+	for _, p in { self.clip.bar, self.clip.lines[1], self.clip.lines[2], self.clip.lines[3] } do
+		p.Transparency = 1
+	end
+	for _, h in self.clip.hook do
+		h.part.Transparency = 1
+	end
+end
+
+function Hands:anchor(camera, motor, feet)
+	local t, clip = motor.stateTime, self.clip
+	if t < REACH then
+		return -- still behind the back
+	end
+	if not self.clipOut then
+		self.clipOut = true
+		for _, p in { clip.bar, clip.lines[1], clip.lines[2], clip.lines[3] } do
+			p.Transparency = 0
+		end
+		for _, h in clip.hook do
+			h.part.Transparency = 0
+		end
+	end
+	local hand = camera * self.arms[2].offset * CFrame.new(-0.2, -0.05, -0.42)
+	local bar = if t < THROW then hand else camera * GRIP
+	clip.bar.CFrame = bar
+	-- The hook flies up with the hand, then rides the cable itself.
+	local cable = feet + Vector3.new(0, HANG, 0)
+	local hook = if t < THROW then hand.Position:Lerp(cable, math.clamp((t - REACH) / (THROW - REACH), 0, 1)) else cable
+	local along = CFrame.lookAt(hook, hook + motor.vel)
+	for _, h in clip.hook do
+		h.part.CFrame = along * h.cf
+	end
+	local shoulder = camera * SHOULDER
+	stretch(clip.lines[1], bar * Vector3.new(0.45, 0, 0), shoulder)
+	stretch(clip.lines[2], shoulder, hook - Vector3.new(0, 0.38, 0))
+	stretch(clip.lines[3], bar * Vector3.new(0.3, 0, 0), camera * SOCKET)
+end
+
+-- `feet` is where the runner is drawn this frame.
+function Hands:update(dt, camera, motor, stride, feet)
 	-- Ease into a new pose, then follow it closely so the swing keeps time with the feet.
 	local k = 1 - math.exp(-(14 + 70 * math.clamp(motor.stateTime / 0.25, 0, 1)) * dt)
 	local glow = if motor.exhausted then SPENT else FRESH
@@ -4353,16 +4447,21 @@ function Hands:update(dt, camera, motor, stride)
 			end
 		end
 	end
+	if motor.state == "Zip" then
+		self:anchor(camera, motor, feet)
+	else
+		self:stow()
+	end
 end
 
--- Jacket colours from an outfit in Progress.
+-- Plating colours from an outfit in Progress.
 function Hands:dress(outfit)
 	local j, a = outfit.jacket, outfit.accent
 	for _, arm in self.arms do
 		for _, f in arm.fixed do
-			if f.part.Material == M.Fabric then
+			if f.tint == "shell" then
 				f.part.Color = Color3.fromRGB(j[1], j[2], j[3])
-			elseif f.part.Material == M.Neon then
+			elseif f.tint == "accent" then
 				f.part.Color = Color3.fromRGB(a[1], a[2], a[3])
 			end
 		end
@@ -4686,7 +4785,108 @@ return Hud
 ]]></string>
           </Properties>
         </Item>
-        <Item class="LocalScript" referent="32">
+        <Item class="ModuleScript" referent="32">
+          <Properties>
+            <string name="Name">Look</string>
+            <string name="Source"><![CDATA[-- Where the runner is looking. The game turns the camera itself, so moving the mouse
+-- always looks around: no button to hold, and nothing to fight with Roblox's camera.
+local GuiService = game:GetService("GuiService")
+local UserInputService = game:GetService("UserInputService")
+
+local Look = { yaw = 0, pitch = 0, sensitivity = 1 }
+
+local MOUSE = math.rad(0.45) -- per pixel
+local TOUCH = math.rad(0.6)
+local STICK = 3.6 -- radians a second at full tilt
+local STEEPEST = math.rad(82)
+local TURN_TIME = 0.16
+
+local turnLeft = 0
+local stick = Vector2.new(0, 0)
+local dragged = Vector2.new(0, 0)
+local finger
+
+local function rotate(x, y)
+	Look.yaw = (Look.yaw - x * Look.sensitivity) % (2 * math.pi)
+	Look.pitch = math.clamp(Look.pitch - y * Look.sensitivity, -STEEPEST, STEEPEST)
+end
+
+function Look.start()
+	UserInputService.InputBegan:Connect(function(input, processed)
+		-- One finger on the right-hand side looks; the left is the thumbstick's.
+		if input.UserInputType == Enum.UserInputType.Touch and not processed and not finger then
+			if input.Position.X > workspace.CurrentCamera.ViewportSize.X * 0.4 then
+				finger = input
+			end
+		end
+	end)
+	UserInputService.InputChanged:Connect(function(input)
+		if input == finger then
+			dragged += Vector2.new(input.Delta.X, input.Delta.Y)
+		elseif input.KeyCode == Enum.KeyCode.Thumbstick2 then
+			stick = Vector2.new(input.Position.X, input.Position.Y)
+		end
+	end)
+	UserInputService.InputEnded:Connect(function(input)
+		if input == finger then
+			finger = nil
+		elseif input.KeyCode == Enum.KeyCode.Thumbstick2 then
+			stick = Vector2.new(0, 0)
+		end
+	end)
+end
+
+-- Face a horizontal direction.
+function Look.face(dir)
+	Look.yaw, Look.pitch, turnLeft = math.atan2(-dir.X, -dir.Z), 0, 0
+end
+
+-- Quick turn.
+function Look.turn()
+	if turnLeft <= 0 then
+		turnLeft = math.pi
+	end
+end
+
+function Look.forward()
+	return Vector3.new(-math.sin(Look.yaw), 0, -math.cos(Look.yaw))
+end
+
+function Look.rotation()
+	return CFrame.Angles(0, Look.yaw, 0) * CFrame.Angles(Look.pitch, 0, 0)
+end
+
+-- Every frame: holds the mouse during a run and lets it go for menus.
+function Look.update(dt, active)
+	local camera = workspace.CurrentCamera
+	if camera.CameraType ~= Enum.CameraType.Scriptable then
+		camera.CameraType = Enum.CameraType.Scriptable -- Roblox puts it back on respawn
+	end
+	local held = active and not GuiService.MenuIsOpen
+	UserInputService.MouseBehavior = if held then Enum.MouseBehavior.LockCenter else Enum.MouseBehavior.Default
+	UserInputService.MouseIconEnabled = not held
+	if held then
+		local mouse = UserInputService:GetMouseDelta()
+		rotate(mouse.X * MOUSE + dragged.X * TOUCH, mouse.Y * MOUSE + dragged.Y * TOUCH)
+		local tilt = stick.Magnitude
+		if tilt > 0.15 then
+			-- Squared, for fine aim near the centre.
+			rotate(stick.X * tilt * STICK * dt, -stick.Y * tilt * STICK * dt)
+		end
+		if turnLeft > 0 then
+			local a = math.min(turnLeft, math.pi * dt / TURN_TIME)
+			turnLeft -= a
+			Look.yaw += a
+		end
+	end
+	dragged = Vector2.new(0, 0)
+end
+
+return Look
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="LocalScript" referent="33">
           <Properties>
             <string name="Name">Main</string>
             <string name="Source"><![CDATA[-- Runs the game on the client: input -> motor -> body, camera, HUD and course rules.
@@ -4708,6 +4908,7 @@ local Controls = require(script.Parent:WaitForChild("Controls"))
 local Ghost = require(script.Parent:WaitForChild("Ghost"))
 local Graphics = require(script.Parent:WaitForChild("Graphics"))
 local Hands = require(script.Parent:WaitForChild("Hands"))
+local Look = require(script.Parent:WaitForChild("Look"))
 local Hud = require(script.Parent:WaitForChild("Hud"))
 local Menu = require(script.Parent:WaitForChild("Menu"))
 local Sparks = require(script.Parent:WaitForChild("Sparks"))
@@ -4728,12 +4929,14 @@ local checkpoint, clock, runId = 1, 0, 0
 local flow = Flow.new()
 local path, splits = {}, {} -- this run's recording, and the ghost's checkpoint times
 local started = false -- the clock waits for the runner's first move
+local practice = false -- R was used part-way, so this run is not a full one
+local offset = 0 -- where on the ghost's clock this attempt began; nil if unknown
 local race -- { level, startAt } while racing
 local view -- saved progress, as the server last sent it
 local ghostMode = "mine"
 local invitations, invited = true, nil
 local lag, previous = 0, Vector3.zero
-local cam = { roll = 0, dip = 0, dipVel = 0, eye = 4.5, fov = BASE_FOV, turnLeft = 0, sway = true, stride = 0 }
+local cam = { roll = 0, dip = 0, dipVel = 0, eye = 4.5, fov = BASE_FOV, sway = true, stride = 0 }
 local respawnAt
 
 local hands = Hands.new()
@@ -4755,12 +4958,7 @@ local function updateBeacon()
 	beacon.Color = if nextPoint then Hud.Colors.mint else Hud.Colors.copper
 	local pos = if nextPoint then nextPoint.pos else level.goal
 	beacon.CFrame = CFrame.new(pos + Vector3.new(0, 80, 0)) * CFrame.Angles(0, 0, math.pi / 2)
-	Hud.progress(string.format("%s   %d / %d", level.name, checkpoint - 1, #level.checkpoints))
-end
-
-local function horizontal(v, fallback)
-	local h = Vector3.new(v.X, 0, v.Z)
-	return if h.Magnitude > 1e-3 then h.Unit else fallback
+	Hud.progress(string.format((if practice then "Practice: " else "") .. "%s   %d / %d", level.name, checkpoint - 1, #level.checkpoints))
 end
 
 local function place()
@@ -4768,12 +4966,9 @@ local function place()
 	motor:reset(cp.pos + Vector3.new(0, 0.1, 0))
 	flow:event("dead")
 	previous, lag, respawnAt = motor.pos, 0, nil
-	cam.roll, cam.dip, cam.dipVel, cam.turnLeft = 0, 0, 0, 0
+	cam.roll, cam.dip, cam.dipVel = 0, 0, 0
 	Controls.clear()
-	-- The default camera keeps whatever direction it finds here.
-	local camera = workspace.CurrentCamera
-	local eye = cp.pos + Vector3.new(0, 4.5, 0)
-	camera.CFrame = CFrame.lookAt(eye, eye + cp.face)
+	Look.face(cp.face)
 	Hud.hint(cp.hint)
 	Hud.blink()
 end
@@ -4840,6 +5035,7 @@ local function startCourse(id, newRace)
 	loading = false
 	level, motor = Levels[id], motors[id]
 	checkpoint, clock, started = 1, 0, false
+	practice, offset = false, 0
 	race = newRace
 	flow = Flow.new()
 	path = {}
@@ -4872,10 +5068,15 @@ end
 
 local function finish()
 	local time, id, thisRun, before = clock, level.id, runId, view and view.profile
-	local medal = Progress.medal(level, time)
+	local medal = not practice and Progress.medal(level, time) or nil
 	local line = Hud.format(time) .. (if medal then "   " .. medal .. " medal" else "")
 	local color = if medal then Hud.Colors.medal[medal] else nil
 	Audio.play("ping", 1)
+	if practice then
+		stopPlaying()
+		Menu.practice(level, Hud.format(time))
+		return
+	end
 	table.insert(path, motor.pos - level.origin)
 	local report = {
 		flow = flow.score,
@@ -4918,8 +5119,8 @@ local function checkCourse()
 		if Levels.reached(motor.pos, cp.pos) then
 			checkpoint = i
 			Audio.play("ping", 1.4)
-			if splits[i] then
-				Hud.split(clock - splits[i])
+			if splits[i] and offset then
+				Hud.split(clock + offset - splits[i])
 			end
 			Hud.hint(cp.hint)
 			updateBeacon()
@@ -4929,7 +5130,8 @@ local function checkCourse()
 	local touched, fresh = Sparks.check(motor.pos)
 	if touched then
 		Audio.play("ping", 2)
-		Hud.hint(if fresh then "Spark found. Finish the run to keep it." else "You already have this spark.")
+		Hud.hint(if fresh and practice then "Spark found, but practice doesn't keep it. Get it in a full run."
+			elseif fresh then "Spark found. Finish the run to keep it." else "You already have this spark.")
 	end
 	if Levels.reached(motor.pos, level.goal) then
 		finish()
@@ -4955,9 +5157,23 @@ local function onEvent(name)
 	end
 end
 
+-- Back to the last checkpoint with the timer at zero. From the first one that is a
+-- fresh run; from a later one it is practice, as its time covers only part of the course.
 Controls.onRespawn = function()
-	if playing then
+	if not playing then
+		return
+	elseif race then
+		place() -- everyone in a race shares one clock
+	elseif checkpoint == 1 then
+		task.spawn(startCourse, level.id)
+	else
+		practice, offset = true, splits[checkpoint]
+		clock, started = 0, false
+		flow, path = Flow.new(), {}
+		Hud.split(nil)
+		updateBeacon()
 		place()
+		Hud.hint("Timer reset: practising from here. Press T for a full run that counts.")
 	end
 end
 Controls.onRestart = function()
@@ -5001,21 +5217,10 @@ watchFrameRate = function(dt)
 	end
 end
 
--- Quick turn: rotate the camera before Roblox's camera script reads it.
-RunService:BindToRenderStep("QuickTurn", Enum.RenderPriority.Camera.Value - 1, function(dt)
-	if cam.turnLeft > 0 then
-		local a = math.min(cam.turnLeft, math.pi * dt / 0.16)
-		cam.turnLeft -= a
-		local c = workspace.CurrentCamera
-		c.CFrame = CFrame.new(c.CFrame.Position) * CFrame.Angles(0, a, 0) * c.CFrame.Rotation
-	end
-end)
-
-local lastLook = Vector3.new(0, 0, -1)
 RunService:BindToRenderStep("Runner", Enum.RenderPriority.Camera.Value + 1, function(dt)
 	local camera = workspace.CurrentCamera
-	local look = horizontal(camera.CFrame.LookVector, lastLook)
-	lastLook = look
+	Look.update(dt, playing)
+	local look = Look.forward()
 
 	if playing then
 		local input = Controls.read(look)
@@ -5039,12 +5244,12 @@ RunService:BindToRenderStep("Runner", Enum.RenderPriority.Camera.Value + 1, func
 			end
 		elseif not started and (input.move.Magnitude > 0.1 or input.jumpPressed) then
 			started = true
-			if remotes then
+			if remotes and not practice then
 				remotes.StartRun:FireServer(level.id)
 			end
 		end
-		if input.turnPressed and cam.turnLeft <= 0 then
-			cam.turnLeft = math.pi
+		if input.turnPressed then
+			Look.turn()
 		end
 		lag = math.min(lag + dt, 0.1)
 		while lag >= STEP and playing do
@@ -5077,11 +5282,11 @@ RunService:BindToRenderStep("Runner", Enum.RenderPriority.Camera.Value + 1, func
 		end
 		if respawnAt and os.clock() >= respawnAt then
 			place()
-			look = horizontal(camera.CFrame.LookVector, look)
+			look = Look.forward()
 		end
 		if playing then
 			Hud.update(clock, motor, flow)
-			Ghost.update(clock, dt)
+			Ghost.update(if offset then clock + offset else math.huge, dt)
 			Sparks.update(os.clock())
 		end
 	end
@@ -5127,8 +5332,7 @@ RunService:BindToRenderStep("Runner", Enum.RenderPriority.Camera.Value + 1, func
 		end
 	end
 	local eye = pos + Vector3.new(0, cam.eye + bob + (if cam.sway then cam.dip else 0), 0)
-	local view = CFrame.lookAt(eye, eye + camera.CFrame.LookVector)
-	camera.CFrame = view * CFrame.Angles(0, 0, cam.roll + lean)
+	camera.CFrame = CFrame.new(eye) * Look.rotation() * CFrame.Angles(0, 0, cam.roll + lean)
 	camera.Focus = CFrame.new(eye)
 	camera.FieldOfView = cam.fov
 	if not playing then
@@ -5144,7 +5348,7 @@ RunService:BindToRenderStep("Runner", Enum.RenderPriority.Camera.Value + 1, func
 	Graphics.update(dt, eye, camera.CFrame.LookVector, if playing then motor.vel else Vector3.zero, level.origin, motor.world)
 	watchFrameRate(dt)
 	if playing then
-		hands:update(dt, camera.CFrame, motor, cam.stride)
+		hands:update(dt, camera.CFrame, motor, cam.stride, pos)
 	end
 end)
 
@@ -5159,6 +5363,7 @@ Graphics.Sky.onThunder = function()
 	Audio.play("thunder", 0.22)
 end
 Controls.start()
+Look.start()
 Hud.start(function()
 	Controls.onRace()
 end)
@@ -5193,6 +5398,9 @@ Menu.start(Levels, {
 		if not on then
 			Hud.banner(nil)
 		end
+	end,
+	sensitivity = function(scale)
+		Look.sensitivity = scale
 	end,
 	sway = function(on)
 		cam.sway = on
@@ -5281,7 +5489,7 @@ end
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="33">
+        <Item class="ModuleScript" referent="34">
           <Properties>
             <string name="Name">Menu</string>
             <string name="Source"><![CDATA[-- The menu between runs: courses, today's jobs, outfits, fastest times, settings,
@@ -5436,7 +5644,7 @@ local function outfitsPage(page)
 		end)
 		outfits[i] = { outfit = outfit, state = state, ring = ring, button = b }
 	end
-	text(page, 2, 242, 776, 20, "Colours your sleeves, and the trail other runners see. Looks only: nothing here makes you faster.", 13, C.dim)
+	text(page, 2, 242, 776, 20, "Colours your plating, and the trail other runners see. Looks only: nothing here makes you faster.", 13, C.dim)
 end
 
 local function boardPage(page)
@@ -5479,8 +5687,12 @@ local function settingsPage(page)
 	cycle("Race invitations", { "on", "off" }, function(i)
 		on.invitations(i == 1)
 	end)
+	local speeds = { 1, 1.5, 2, 0.5, 0.75 }
+	cycle("Look speed", { "normal", "fast", "fastest", "slowest", "slow" }, function(i)
+		on.sensitivity(speeds[i])
+	end)
 	text(page, 2, 176, 776, 20, "WASD move    SHIFT sprint    SPACE jump, climb    CTRL or C slide, roll    Q turn round", 15, C.text)
-	text(page, 2, 200, 776, 20, "R last checkpoint    T restart course    J join a race    M menu", 15, C.dim)
+	text(page, 2, 200, 776, 20, "R last checkpoint and reset timer    T restart course    J join a race    M menu", 15, C.dim)
 	text(page, 2, 224, 776, 20, "Gamepad: L2 sprint, A jump, B slide, X turn, Y checkpoint, D-pad menu, restart, race", 15, C.dim)
 end
 
@@ -5648,6 +5860,15 @@ function Menu.result(level, time, words, color)
 	open("Result")
 end
 
+-- After finishing from a checkpoint with R: nothing to pay out.
+function Menu.practice(level, time)
+	last = level.id
+	Menu.show(level.name .. " practice", time .. "   from your checkpoint. Full runs from the start are the ones that count.")
+	resultLines.Text, resultUnlock.Text = "", ""
+	resultNext.Text = "Ready? Take it from the top."
+	open("Result")
+end
+
 function Menu.earned(result, before)
 	local lines, total = {}, 0
 	for _, e in result.earned do
@@ -5685,7 +5906,7 @@ return Menu
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="34">
+        <Item class="ModuleScript" referent="35">
           <Properties>
             <string name="Name">Sparks</string>
             <string name="Source"><![CDATA[-- Hidden sparks on the current course. Ones already found are shown dimmed.
@@ -5757,7 +5978,7 @@ return Sparks
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="35">
+  <Item class="Workspace" referent="36">
     <Properties>
       <string name="Name">Workspace</string>
       <float name="FallenPartsDestroyHeight">-2000</float>

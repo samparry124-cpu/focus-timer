@@ -1,5 +1,5 @@
--- The runner's arms in front of the camera: jacket sleeves, armoured gloves with
--- jointed fingers, and a wrist strip that shows stamina.
+-- The runner's arms in front of the camera: a robot's plated forearms,
+-- jointed fingers, a wrist strip that shows stamina, and the anchor clip for cables.
 local Hands = {}
 Hands.__index = Hands
 
@@ -32,17 +32,24 @@ local function buildArm(model, side)
 	local cylinder = Enum.PartType.Cylinder
 	local along = CFrame.Angles(0, math.pi / 2, 0)
 	local arm = { side = side, offset = CFrame.new(side, -3, -1), curl = 0.5, fixed = {}, fingers = {} }
-	local function fix(part, cf)
-		table.insert(arm.fixed, { part = part, cf = cf })
+	local function fix(part, cf, tint)
+		table.insert(arm.fixed, { part = part, cf = cf, tint = tint })
 		return part
 	end
-	-- Sleeve, widening towards the elbow
-	fix(piece(model, Vector3.new(0.62, 0.36, 0.36), JACKET, M.Fabric, cylinder), CFrame.new(0, 0, 0.5) * along)
-	fix(piece(model, Vector3.new(0.7, 0.43, 0.43), JACKET, M.Fabric, cylinder), CFrame.new(0, -0.01, 1.05) * along)
-	fix(piece(model, Vector3.new(0.9, 0.5, 0.5), JACKET, M.Fabric, cylinder), CFrame.new(0, -0.02, 1.75) * along)
-	fix(piece(model, Vector3.new(0.1, 0.42, 0.42), PANEL, M.Metal, cylinder), CFrame.new(0, 0, 0.2) * along)
-	fix(piece(model, Vector3.new(0.24, 0.06, 0.8), PANEL, M.Metal), CFrame.new(0, 0.2, 0.85))
-	fix(piece(model, Vector3.new(0.05, 0.03, 0.7), FRESH, M.Neon), CFrame.new(side * 0.16, 0.19, 0.85))
+	-- Forearm: two plated shells with a bare rod and pistons between them, then the elbow
+	local shell, dark = "shell", PANEL
+	fix(piece(model, Vector3.new(0.5, 0.36, 0.36), JACKET, M.Metal, cylinder), CFrame.new(0, 0, 0.45) * along, shell)
+	fix(piece(model, Vector3.new(0.34, 0.16, 0.16), PLATE, M.Metal, cylinder), CFrame.new(0, 0, 0.83) * along)
+	for _, x in { -0.13, 0.13 } do
+		fix(piece(model, Vector3.new(0.4, 0.06, 0.06), PLATE, M.Metal, cylinder), CFrame.new(x, -0.02, 0.83) * along)
+	end
+	fix(piece(model, Vector3.new(0.7, 0.44, 0.44), JACKET, M.Metal, cylinder), CFrame.new(0, -0.01, 1.32) * along, shell)
+	fix(piece(model, Vector3.new(0.46, 0.34, 0.34), dark, M.Metal, cylinder), CFrame.new(0, -0.02, 1.8))
+	fix(piece(model, Vector3.new(0.48, 0.14, 0.14), FRESH, M.Neon, cylinder), CFrame.new(0, -0.02, 1.8), "accent")
+	fix(piece(model, Vector3.new(0.08, 0.42, 0.42), dark, M.Metal, cylinder), CFrame.new(0, 0, 0.2) * along)
+	fix(piece(model, Vector3.new(0.05, 0.47, 0.47), dark, M.Metal, cylinder), CFrame.new(0, -0.01, 1) * along)
+	fix(piece(model, Vector3.new(0.2, 0.06, 0.5), dark, M.Metal), CFrame.new(0, 0.22, 1.32))
+	fix(piece(model, Vector3.new(0.05, 0.03, 0.46), FRESH, M.Neon), CFrame.new(side * 0.15, 0.2, 1.32), "accent")
 	-- Wrist display
 	fix(piece(model, Vector3.new(0.3, 0.07, 0.34), GLOVE, M.Metal), CFrame.new(0, 0.2, 0.3))
 	arm.strip = piece(model, Vector3.new(0.22, 0.02, 0.26), FRESH, M.Neon)
@@ -74,6 +81,38 @@ local function buildArm(model, side)
 	return arm
 end
 
+-- The anchor clip: a hook for the cable and a grip bar, joined by a line that runs
+-- over the shoulder. A second line goes back to the socket it is kept in.
+local HANG = 6 -- the cable's height above the feet; zipHang in Motor
+local REACH, THROW = 0.14, 0.32 -- seconds: hand behind the back, then up to the cable
+local GRIP = CFrame.new(0.72, -1.12, -1.6)
+local SHOULDER, SOCKET = Vector3.new(1.6, 0.2, -0.35), Vector3.new(0.5, -1.9, 0.7)
+
+local function buildClip(model)
+	local cylinder = Enum.PartType.Cylinder
+	local clip = {
+		bar = piece(model, Vector3.new(0.95, 0.11, 0.11), GLOVE, M.Metal, cylinder),
+		hook = {
+			{ part = piece(model, Vector3.new(0.12, 0.1, 0.7), PLATE, M.Metal), cf = CFrame.new(0, 0.16, 0) },
+			{ part = piece(model, Vector3.new(0.12, 0.5, 0.1), PLATE, M.Metal), cf = CFrame.new(0, -0.08, 0.3) },
+			{ part = piece(model, Vector3.new(0.12, 0.5, 0.1), PLATE, M.Metal), cf = CFrame.new(0, -0.08, -0.3) },
+			{ part = piece(model, Vector3.new(0.14, 0.1, 0.7), FRESH, M.Neon), cf = CFrame.new(0, -0.34, 0) },
+		},
+		lines = {},
+	}
+	for i = 1, 3 do
+		clip.lines[i] = piece(model, Vector3.new(0.05, 0.05, 1), PLATE, M.Metal)
+	end
+	return clip
+end
+
+local function stretch(part, a, b)
+	local d = b - a
+	part.Size = Vector3.new(0.05, 0.05, math.max(d.Magnitude, 0.05))
+	-- Nudged so that a line straight up still has a sideways direction.
+	part.CFrame = CFrame.lookAt((a + b) / 2, b + Vector3.new(0.001, 0, 0.001))
+end
+
 function Hands.new()
 	local model = Instance.new("Model")
 	model.Name = "Hands"
@@ -81,6 +120,8 @@ function Hands.new()
 	for _, side in { -1, 1 } do
 		table.insert(self.arms, buildArm(model, side))
 	end
+	self.clip = buildClip(model)
+	self:stow()
 	model.Parent = workspace.CurrentCamera
 	return self
 end
@@ -125,7 +166,15 @@ local function pose(motor, side, stride)
 		local a = math.clamp(t / motor.mantle.time, 0, 1)
 		return CFrame.new(side * 0.65, 0.15 - 1.4 * a, -1.4) * CFrame.Angles(0.4 - 0.5 * a, side * 0.2, 0), 0.3
 	elseif state == "Zip" then
-		return CFrame.new(side * 0.26, 0.95, -0.95) * CFrame.Angles(1.35, 0, 0), 1
+		-- Both hands end up on the bar, low and to the right, so the way ahead is clear.
+		if side > 0 then
+			if t < REACH then
+				return CFrame.new(0.75, -1.5, 0.3) * CFrame.Angles(-0.9, 0.3, -0.6), 0.2
+			elseif t < THROW then
+				return CFrame.new(1.75, 0.2, -1.2) * CFrame.Angles(1, 0.1, -0.2), 0.8
+			end
+		end
+		return GRIP * CFrame.new(side * 0.2, 0.05, 0.42) * CFrame.Angles(0.12, if side > 0 then 0.05 else -0.5, 0), 0.95
 	end
 	-- Air: arms spread, and windmill a little in a long fall.
 	local fall = math.clamp(-motor.vel.Y / 70, 0, 1)
@@ -133,7 +182,52 @@ local function pose(motor, side, stride)
 	return CFrame.new(side * (1 + 0.25 * fall), -0.9 + 0.4 * flail, -1.35) * CFrame.Angles(0.45 + 0.3 * flail, -side * 0.15, side * 0.2), 0.1
 end
 
-function Hands:update(dt, camera, motor, stride)
+-- Puts the clip away.
+function Hands:stow()
+	if self.clipOut == false then
+		return
+	end
+	self.clipOut = false
+	for _, p in { self.clip.bar, self.clip.lines[1], self.clip.lines[2], self.clip.lines[3] } do
+		p.Transparency = 1
+	end
+	for _, h in self.clip.hook do
+		h.part.Transparency = 1
+	end
+end
+
+function Hands:anchor(camera, motor, feet)
+	local t, clip = motor.stateTime, self.clip
+	if t < REACH then
+		return -- still behind the back
+	end
+	if not self.clipOut then
+		self.clipOut = true
+		for _, p in { clip.bar, clip.lines[1], clip.lines[2], clip.lines[3] } do
+			p.Transparency = 0
+		end
+		for _, h in clip.hook do
+			h.part.Transparency = 0
+		end
+	end
+	local hand = camera * self.arms[2].offset * CFrame.new(-0.2, -0.05, -0.42)
+	local bar = if t < THROW then hand else camera * GRIP
+	clip.bar.CFrame = bar
+	-- The hook flies up with the hand, then rides the cable itself.
+	local cable = feet + Vector3.new(0, HANG, 0)
+	local hook = if t < THROW then hand.Position:Lerp(cable, math.clamp((t - REACH) / (THROW - REACH), 0, 1)) else cable
+	local along = CFrame.lookAt(hook, hook + motor.vel)
+	for _, h in clip.hook do
+		h.part.CFrame = along * h.cf
+	end
+	local shoulder = camera * SHOULDER
+	stretch(clip.lines[1], bar * Vector3.new(0.45, 0, 0), shoulder)
+	stretch(clip.lines[2], shoulder, hook - Vector3.new(0, 0.38, 0))
+	stretch(clip.lines[3], bar * Vector3.new(0.3, 0, 0), camera * SOCKET)
+end
+
+-- `feet` is where the runner is drawn this frame.
+function Hands:update(dt, camera, motor, stride, feet)
 	-- Ease into a new pose, then follow it closely so the swing keeps time with the feet.
 	local k = 1 - math.exp(-(14 + 70 * math.clamp(motor.stateTime / 0.25, 0, 1)) * dt)
 	local glow = if motor.exhausted then SPENT else FRESH
@@ -159,16 +253,21 @@ function Hands:update(dt, camera, motor, stride)
 			end
 		end
 	end
+	if motor.state == "Zip" then
+		self:anchor(camera, motor, feet)
+	else
+		self:stow()
+	end
 end
 
--- Jacket colours from an outfit in Progress.
+-- Plating colours from an outfit in Progress.
 function Hands:dress(outfit)
 	local j, a = outfit.jacket, outfit.accent
 	for _, arm in self.arms do
 		for _, f in arm.fixed do
-			if f.part.Material == M.Fabric then
+			if f.tint == "shell" then
 				f.part.Color = Color3.fromRGB(j[1], j[2], j[3])
-			elseif f.part.Material == M.Neon then
+			elseif f.tint == "accent" then
 				f.part.Color = Color3.fromRGB(a[1], a[2], a[3])
 			end
 		end

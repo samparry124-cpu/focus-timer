@@ -150,7 +150,7 @@ local function outfitsPage(page)
 		end)
 		outfits[i] = { outfit = outfit, state = state, ring = ring, button = b }
 	end
-	text(page, 2, 242, 776, 20, "Colours your sleeves, and the trail other runners see. Looks only: nothing here makes you faster.", 13, C.dim)
+	text(page, 2, 242, 776, 20, "Colours your plating, and the trail other runners see. Looks only: nothing here makes you faster.", 13, C.dim)
 end
 
 local function boardPage(page)
@@ -193,8 +193,12 @@ local function settingsPage(page)
 	cycle("Race invitations", { "on", "off" }, function(i)
 		on.invitations(i == 1)
 	end)
+	local speeds = { 1, 1.5, 2, 0.5, 0.75 }
+	cycle("Look speed", { "normal", "fast", "fastest", "slowest", "slow" }, function(i)
+		on.sensitivity(speeds[i])
+	end)
 	text(page, 2, 176, 776, 20, "WASD move    SHIFT sprint    SPACE jump, climb    CTRL or C slide, roll    Q turn round", 15, C.text)
-	text(page, 2, 200, 776, 20, "R last checkpoint    T restart course    J join a race    M menu", 15, C.dim)
+	text(page, 2, 200, 776, 20, "R last checkpoint and reset timer    T restart course    J join a race    M menu", 15, C.dim)
 	text(page, 2, 224, 776, 20, "Gamepad: L2 sprint, A jump, B slide, X turn, Y checkpoint, D-pad menu, restart, race", 15, C.dim)
 end
 
@@ -359,6 +363,15 @@ function Menu.result(level, time, words, color)
 	local medal = Progress.medal(level, time)
 	local aim = if not medal then "bronze" elseif medal == "bronze" then "silver" elseif medal == "silver" then "gold" else nil
 	resultNext.Text = if aim then string.format("%.2fs away from %s.", time - level.medals[aim], aim) else "That is gold. Your ghost is the one to beat now."
+	open("Result")
+end
+
+-- After finishing from a checkpoint with R: nothing to pay out.
+function Menu.practice(level, time)
+	last = level.id
+	Menu.show(level.name .. " practice", time .. "   from your checkpoint. Full runs from the start are the ones that count.")
+	resultLines.Text, resultUnlock.Text = "", ""
+	resultNext.Text = "Ready? Take it from the top."
 	open("Result")
 end
 

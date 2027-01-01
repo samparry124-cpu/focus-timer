@@ -12,10 +12,10 @@ local AWAY = CFrame.new(0, -900, 0)
 
 -- Near drops are fine and short; far ones are long and faint, to fill the air.
 local LAYERS = {
-	{ count = 300, reach = 34, inner = 4, above = 26, below = 14, size = Vector3.new(0.045, 0.045, 3.2), transparency = 0.45 },
-	{ count = 260, reach = 95, inner = 32, above = 60, below = 50, size = Vector3.new(0.11, 0.11, 9), transparency = 0.68 },
+	{ count = 150, reach = 34, inner = 4, above = 26, below = 14, size = Vector3.new(0.045, 0.045, 3.2), transparency = 0.45 },
+	{ count = 130, reach = 95, inner = 32, above = 60, below = 50, size = Vector3.new(0.11, 0.11, 9), transparency = 0.68 },
 }
-local SPLASHES = 90
+local SPLASHES = 45
 local SPLASH_LIFE = 0.24
 local STREAMS = 60 -- rising streaks in each updraft
 

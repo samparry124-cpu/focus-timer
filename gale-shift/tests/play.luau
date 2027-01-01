@@ -447,7 +447,7 @@ local function newGame(disk, outage)
 		local frames = {}
 		local uis = {
 			TouchEnabled = false, KeyboardEnabled = true, GamepadEnabled = false,
-			InputBegan = signal(), InputEnded = signal(), WindowFocusReleased = signal(),
+			InputBegan = signal(), InputChanged = signal(), InputEnded = signal(), WindowFocusReleased = signal(),
 			GetFocusedTextBox = function() end,
 			GetLastInputType = function()
 				return roblox.Enum.UserInputType.Keyboard
@@ -493,7 +493,10 @@ local function newGame(disk, outage)
 			end },
 			Workspace = space,
 		}, { ["src/client/Graphics"] = graphics })
-		local me = { player = player, events = events, space = space, graphics = graphics, feet = 0 }
+		local me = { player = player, events = events, space = space, graphics = graphics, uis = uis }
+		uis.GetMouseDelta = function()
+			return me.mouse or roblox.Vector2.new()
+		end
 		function me.asLocal(fn)
 			local was = localPlayer
 			localPlayer = player
@@ -524,6 +527,11 @@ local function newGame(disk, outage)
 		function me.run(id)
 			me.bot, me.drive = Bot.new(me.levels[id], 1), true
 			current = nil -- wait for the new course to be stepped once
+		end
+		-- Carries on from a checkpoint, at the given waypoint of the route.
+		function me.resume(id, checkpoint, waypoint)
+			me.levels[id].resume = { [checkpoint] = waypoint }
+			me.bot, me.drive, current = Bot.new(me.levels[id], checkpoint), true, nil
 		end
 		function me.key(name)
 			me.asLocal(function()
@@ -651,6 +659,50 @@ for id, name in { [2] = "Crosswind", [3] = "Stormbreak" } do
 	end))
 	g.play(1)
 end
+
+-- R part-way through
+ana.press("Courses")
+ana.press("First Light")
+ana.run(1)
+g.play(10, function()
+	return ana.sees("First Light   2 /") ~= nil
+end)
+ana.drive = false
+ana.key("R")
+g.play(0.3)
+check("R resets the timer at the checkpoint", ana.sees("0:00.00") ~= nil and ana.sees("Practice: First Light   2 /") ~= nil)
+ana.resume(1, 3, 4)
+check("practice can be finished", g.play(30, function()
+	return ana.sees("First Light practice") ~= nil
+end))
+g.play(1)
+ana.press("Courses")
+check("a practice time is not recorded", ana.sees("Best  0:13.90") ~= nil)
+ana.press("Over the night market")
+ana.run(1)
+g.play(4)
+ana.drive = false
+ana.key("T")
+g.play(1.5)
+check("T starts a full run again", ana.sees("Practice") == nil and ana.sees("0:00.00") ~= nil)
+
+-- Looking round
+local function facing()
+	return ana.space.CurrentCamera.CFrame.LookVector
+end
+local was = facing()
+ana.mouse = roblox.Vector2.new(4, 0)
+g.play(0.25)
+ana.mouse = nil
+check("moving the mouse looks round with no button held", was:Dot(facing()) < 0.9 and facing().X > 0.3)
+check("the mouse is held during a run", ana.uis.MouseBehavior.Name == "LockCenter")
+was = facing()
+ana.key("Q")
+g.play(0.3)
+check("Q turns right round", was:Dot(facing()) < -0.95)
+ana.key("M")
+g.play(0.1)
+check("the mouse is free in the menu", ana.uis.MouseBehavior.Name == "Default" and ana.uis.MouseIconEnabled)
 
 -- Two players race
 local ben = g.join(2, "Ben", 1)

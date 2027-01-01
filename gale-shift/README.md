@@ -21,10 +21,15 @@ Security → Enable Studio Access to API Services**.
 | Jump, climb, wall-run, leap | Space | A |
 | Slide; tap just before a big landing to roll | Left Ctrl or C | B |
 | Turn round | Q | X |
-| Last checkpoint | R | Y |
+| Last checkpoint, and reset the timer | R | Y |
 | Restart the course | T | D-pad up |
 | Menu | M | D-pad down |
 | Join a race | J | D-pad right |
+
+Just move the mouse to look. Look speed is in the settings.
+
+A time from **R** part-way through is practice and is not recorded, because it covers only part of
+the course. Falling puts you back at the checkpoint without touching the timer.
 
 Phones and tablets get on-screen buttons, where sprint is a toggle. Low rails are vaulted and ledges are grabbed for you.
 

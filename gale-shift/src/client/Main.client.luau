@@ -17,6 +17,7 @@ local Controls = require(script.Parent:WaitForChild("Controls"))
 local Ghost = require(script.Parent:WaitForChild("Ghost"))
 local Graphics = require(script.Parent:WaitForChild("Graphics"))
 local Hands = require(script.Parent:WaitForChild("Hands"))
+local Look = require(script.Parent:WaitForChild("Look"))
 local Hud = require(script.Parent:WaitForChild("Hud"))
 local Menu = require(script.Parent:WaitForChild("Menu"))
 local Sparks = require(script.Parent:WaitForChild("Sparks"))
@@ -37,12 +38,14 @@ local checkpoint, clock, runId = 1, 0, 0
 local flow = Flow.new()
 local path, splits = {}, {} -- this run's recording, and the ghost's checkpoint times
 local started = false -- the clock waits for the runner's first move
+local practice = false -- R was used part-way, so this run is not a full one
+local offset = 0 -- where on the ghost's clock this attempt began; nil if unknown
 local race -- { level, startAt } while racing
 local view -- saved progress, as the server last sent it
 local ghostMode = "mine"
 local invitations, invited = true, nil
 local lag, previous = 0, Vector3.zero
-local cam = { roll = 0, dip = 0, dipVel = 0, eye = 4.5, fov = BASE_FOV, turnLeft = 0, sway = true, stride = 0 }
+local cam = { roll = 0, dip = 0, dipVel = 0, eye = 4.5, fov = BASE_FOV, sway = true, stride = 0 }
 local respawnAt
 
 local hands = Hands.new()
@@ -64,12 +67,7 @@ local function updateBeacon()
 	beacon.Color = if nextPoint then Hud.Colors.mint else Hud.Colors.copper
 	local pos = if nextPoint then nextPoint.pos else level.goal
 	beacon.CFrame = CFrame.new(pos + Vector3.new(0, 80, 0)) * CFrame.Angles(0, 0, math.pi / 2)
-	Hud.progress(string.format("%s   %d / %d", level.name, checkpoint - 1, #level.checkpoints))
-end
-
-local function horizontal(v, fallback)
-	local h = Vector3.new(v.X, 0, v.Z)
-	return if h.Magnitude > 1e-3 then h.Unit else fallback
+	Hud.progress(string.format((if practice then "Practice: " else "") .. "%s   %d / %d", level.name, checkpoint - 1, #level.checkpoints))
 end
 
 local function place()
@@ -77,12 +75,9 @@ local function place()
 	motor:reset(cp.pos + Vector3.new(0, 0.1, 0))
 	flow:event("dead")
 	previous, lag, respawnAt = motor.pos, 0, nil
-	cam.roll, cam.dip, cam.dipVel, cam.turnLeft = 0, 0, 0, 0
+	cam.roll, cam.dip, cam.dipVel = 0, 0, 0
 	Controls.clear()
-	-- The default camera keeps whatever direction it finds here.
-	local camera = workspace.CurrentCamera
-	local eye = cp.pos + Vector3.new(0, 4.5, 0)
-	camera.CFrame = CFrame.lookAt(eye, eye + cp.face)
+	Look.face(cp.face)
 	Hud.hint(cp.hint)
 	Hud.blink()
 end
@@ -149,6 +144,7 @@ local function startCourse(id, newRace)
 	loading = false
 	level, motor = Levels[id], motors[id]
 	checkpoint, clock, started = 1, 0, false
+	practice, offset = false, 0
 	race = newRace
 	flow = Flow.new()
 	path = {}
@@ -181,10 +177,15 @@ end
 
 local function finish()
 	local time, id, thisRun, before = clock, level.id, runId, view and view.profile
-	local medal = Progress.medal(level, time)
+	local medal = not practice and Progress.medal(level, time) or nil
 	local line = Hud.format(time) .. (if medal then "   " .. medal .. " medal" else "")
 	local color = if medal then Hud.Colors.medal[medal] else nil
 	Audio.play("ping", 1)
+	if practice then
+		stopPlaying()
+		Menu.practice(level, Hud.format(time))
+		return
+	end
 	table.insert(path, motor.pos - level.origin)
 	local report = {
 		flow = flow.score,
@@ -227,8 +228,8 @@ local function checkCourse()
 		if Levels.reached(motor.pos, cp.pos) then
 			checkpoint = i
 			Audio.play("ping", 1.4)
-			if splits[i] then
-				Hud.split(clock - splits[i])
+			if splits[i] and offset then
+				Hud.split(clock + offset - splits[i])
 			end
 			Hud.hint(cp.hint)
 			updateBeacon()
@@ -238,7 +239,8 @@ local function checkCourse()
 	local touched, fresh = Sparks.check(motor.pos)
 	if touched then
 		Audio.play("ping", 2)
-		Hud.hint(if fresh then "Spark found. Finish the run to keep it." else "You already have this spark.")
+		Hud.hint(if fresh and practice then "Spark found, but practice doesn't keep it. Get it in a full run."
+			elseif fresh then "Spark found. Finish the run to keep it." else "You already have this spark.")
 	end
 	if Levels.reached(motor.pos, level.goal) then
 		finish()
@@ -264,9 +266,23 @@ local function onEvent(name)
 	end
 end
 
+-- Back to the last checkpoint with the timer at zero. From the first one that is a
+-- fresh run; from a later one it is practice, as its time covers only part of the course.
 Controls.onRespawn = function()
-	if playing then
+	if not playing then
+		return
+	elseif race then
+		place() -- everyone in a race shares one clock
+	elseif checkpoint == 1 then
+		task.spawn(startCourse, level.id)
+	else
+		practice, offset = true, splits[checkpoint]
+		clock, started = 0, false
+		flow, path = Flow.new(), {}
+		Hud.split(nil)
+		updateBeacon()
 		place()
+		Hud.hint("Timer reset: practising from here. Press T for a full run that counts.")
 	end
 end
 Controls.onRestart = function()
@@ -310,21 +326,10 @@ watchFrameRate = function(dt)
 	end
 end
 
--- Quick turn: rotate the camera before Roblox's camera script reads it.
-RunService:BindToRenderStep("QuickTurn", Enum.RenderPriority.Camera.Value - 1, function(dt)
-	if cam.turnLeft > 0 then
-		local a = math.min(cam.turnLeft, math.pi * dt / 0.16)
-		cam.turnLeft -= a
-		local c = workspace.CurrentCamera
-		c.CFrame = CFrame.new(c.CFrame.Position) * CFrame.Angles(0, a, 0) * c.CFrame.Rotation
-	end
-end)
-
-local lastLook = Vector3.new(0, 0, -1)
 RunService:BindToRenderStep("Runner", Enum.RenderPriority.Camera.Value + 1, function(dt)
 	local camera = workspace.CurrentCamera
-	local look = horizontal(camera.CFrame.LookVector, lastLook)
-	lastLook = look
+	Look.update(dt, playing)
+	local look = Look.forward()
 
 	if playing then
 		local input = Controls.read(look)
@@ -348,12 +353,12 @@ RunService:BindToRenderStep("Runner", Enum.RenderPriority.Camera.Value + 1, func
 			end
 		elseif not started and (input.move.Magnitude > 0.1 or input.jumpPressed) then
 			started = true
-			if remotes then
+			if remotes and not practice then
 				remotes.StartRun:FireServer(level.id)
 			end
 		end
-		if input.turnPressed and cam.turnLeft <= 0 then
-			cam.turnLeft = math.pi
+		if input.turnPressed then
+			Look.turn()
 		end
 		lag = math.min(lag + dt, 0.1)
 		while lag >= STEP and playing do
@@ -386,11 +391,11 @@ RunService:BindToRenderStep("Runner", Enum.RenderPriority.Camera.Value + 1, func
 		end
 		if respawnAt and os.clock() >= respawnAt then
 			place()
-			look = horizontal(camera.CFrame.LookVector, look)
+			look = Look.forward()
 		end
 		if playing then
 			Hud.update(clock, motor, flow)
-			Ghost.update(clock, dt)
+			Ghost.update(if offset then clock + offset else math.huge, dt)
 			Sparks.update(os.clock())
 		end
 	end
@@ -436,8 +441,7 @@ RunService:BindToRenderStep("Runner", Enum.RenderPriority.Camera.Value + 1, func
 		end
 	end
 	local eye = pos + Vector3.new(0, cam.eye + bob + (if cam.sway then cam.dip else 0), 0)
-	local view = CFrame.lookAt(eye, eye + camera.CFrame.LookVector)
-	camera.CFrame = view * CFrame.Angles(0, 0, cam.roll + lean)
+	camera.CFrame = CFrame.new(eye) * Look.rotation() * CFrame.Angles(0, 0, cam.roll + lean)
 	camera.Focus = CFrame.new(eye)
 	camera.FieldOfView = cam.fov
 	if not playing then
@@ -453,7 +457,7 @@ RunService:BindToRenderStep("Runner", Enum.RenderPriority.Camera.Value + 1, func
 	Graphics.update(dt, eye, camera.CFrame.LookVector, if playing then motor.vel else Vector3.zero, level.origin, motor.world)
 	watchFrameRate(dt)
 	if playing then
-		hands:update(dt, camera.CFrame, motor, cam.stride)
+		hands:update(dt, camera.CFrame, motor, cam.stride, pos)
 	end
 end)
 
@@ -468,6 +472,7 @@ Graphics.Sky.onThunder = function()
 	Audio.play("thunder", 0.22)
 end
 Controls.start()
+Look.start()
 Hud.start(function()
 	Controls.onRace()
 end)
@@ -502,6 +507,9 @@ Menu.start(Levels, {
 		if not on then
 			Hud.banner(nil)
 		end
+	end,
+	sensitivity = function(scale)
+		Look.sensitivity = scale
 	end,
 	sway = function(on)
 		cam.sway = on

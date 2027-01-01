@@ -6,7 +6,7 @@ local function flat(v)
 end
 
 local function builder(origin)
-	local L = { boxes = {}, zips = {}, checkpoints = {}, route = {}, origin = origin }
+	local L = { boxes = {}, sparks = {}, zips = {}, checkpoints = {}, route = {}, origin = origin }
 
 	-- Everything added after L.widen(n) sits n studs further on, which opens a
 	-- longer gap without renumbering the rest of the course.
@@ -57,6 +57,11 @@ local function builder(origin)
 			face = Vector3.new(faceX or 0, 0, -(faceF or 1)),
 			hint = hint,
 		})
+	end
+
+	-- Hidden collectible, given by its height above the runner's feet line.
+	function L.spark(f, x, y)
+		table.insert(L.sparks, at(f, x, y))
 	end
 
 	function L.finish(f, x, y)
@@ -134,12 +139,14 @@ local function firstLight()
 	L.box("guide", 32, 34, -12, 12, 0, 3)
 	L.checkpoint(0, 0, 0, "Low rails are vaulted for you. JUMP at the edge.")
 	L.go(58, 0, "jump")
+	L.spark(52, -10, 3)
 
 	L.deck(74, 130, -12, 12, -2)
 	L.box("barrier", 95, 99, -12, 12, 1, 9)
 	L.checkpoint(82, 0, -2, "Hold SLIDE to get under the pipe. Then SPRINT: the next gap is too wide to run.")
 	L.go(88, 0, "slide", 0.45)
 	L.go(128.5, 0, "jump")
+	L.spark(104, 10, 1)
 
 	L.widen(9) -- a sprint jump
 	L.deck(150, 190, -12, 12, -4)
@@ -151,11 +158,13 @@ local function firstLight()
 	L.go(236, 4, "jump")
 	L.box("guide", 240, 284, 6, 8, 0, 40)
 	L.go(274, 4)
+	L.spark(262, 4.5, 21)
 
 	L.deck(285, 330, -18, 18, 6)
 	L.checkpoint(298, 0, 6, "JUMP for the cable to ride it.")
 	L.go(328, 0, "jump")
 	L.zip(330, 0, 15, 430, 0, -4)
+	L.spark(385, 0, 1)
 
 	L.deck(425, 480, -12, 12, -14)
 	L.checkpoint(442, 0, -14, "Leap into the rising air. It carries you up.")
@@ -164,6 +173,7 @@ local function firstLight()
 
 	L.deck(503, 560, -12, 12, 14)
 	L.finish(545, 0, 14)
+	L.spark(512, -10, 17)
 	L.go(545, 0)
 	return L
 end
@@ -179,6 +189,7 @@ local function crosswind()
 	L.checkpoint(0, 0, 0, "SPRINT, then hold SLIDE down the slope to keep the speed for free.")
 	L.go(38, 0, "slide", 1.0)
 	L.go(98, 0, "jump")
+	L.spark(90, 10, -13)
 
 	L.widen(9) -- a sprint jump
 	L.deck(122, 152, -12, 12, -18)
@@ -186,6 +197,7 @@ local function crosswind()
 	L.go(149, 4, "jump")
 	L.box("guide", 154, 190, 6, 8, -26, 20)
 	L.go(180, 4, "jump")
+	L.spark(170, 4.5, -6)
 	L.box("guide", 180, 238, -8, -6, -26, 20)
 	L.go(229, -4)
 
@@ -196,12 +208,14 @@ local function crosswind()
 	L.go(281, 0, "turnjump", nil, "Climb")
 	L.go(254, 6, nil, nil, "Ground")
 	L.go(262.5, 6, "jump")
+	L.spark(248, 11, -1)
 
 	L.deck(280, 320, -18, 18, 10)
 	L.checkpoint(300, 0, 10, "The route turns east.", 0, 1)
 	L.go(300, 0, nil, nil, "Ground")
 	L.go(300, 16.5, "jump")
 	L.zip(300, 18, 19, 300, 112, 2)
+	L.spark(316, -14, 13)
 
 	L.deck(284, 316, 106, 156, -8)
 	L.checkpoint(300, 120, -8, "Ride the updraft to the relay.", 0, 1)
@@ -210,6 +224,7 @@ local function crosswind()
 
 	L.deck(284, 316, 177, 225, 22)
 	L.finish(300, 212, 22)
+	L.spark(288, 184, 25)
 	L.go(300, 212)
 	return L
 end
@@ -232,6 +247,7 @@ local function stormbreak()
 	L.go(90, -4, "jump")
 	L.box("guide", 94, 130, -8, -6, -10, 44)
 	L.go(122, -4, "jump")
+	L.spark(84, 10, 4)
 	L.box("guide", 124, 172, 6, 8, -10, 44)
 	L.go(163, 4, "jump")
 	L.box("guide", 165, 214, -8, -6, -10, 44)
@@ -240,6 +256,7 @@ local function stormbreak()
 	L.deck(218, 250, -18, 18, 8)
 	L.checkpoint(226, 0, 8, "Up, then a long way down.")
 	L.go(248, 0, "jump")
+	L.spark(222, 15, 11)
 	L.box("updraft", 252, 269, -12, 12, -40, 28)
 
 	L.deck(270, 318, -12, 12, 26)
@@ -249,12 +266,14 @@ local function stormbreak()
 
 	L.deck(304, 350, -12, 12, 0)
 	L.go(330, 0, "roll", 0.1)
+	L.spark(308, -10, 3)
 	L.checkpoint(326, 0, 0, "Climb, then catch the cable.")
 	L.go(344, 0, "jump")
 	L.deck(350, 380, -18, 18, 13)
 	L.go(362, 0, nil, nil, "Ground")
 	L.go(378, 0, "jump")
 	L.zip(380, 0, 22, 480, 0, -4)
+	L.spark(430, 0, 5)
 
 	L.deck(474, 500, -12, 12, -14)
 	L.ramp(500, 536, -12, 12, -14, -28)
@@ -270,6 +289,7 @@ local function stormbreak()
 	L.go(593, 0, "turnjump", nil, "Climb")
 	L.go(571, 5, nil, nil, "Ground")
 	L.go(575.5, 5, "jump")
+	L.spark(573, 12, -12)
 
 	L.deck(592, 650, -18, 18, 0)
 	L.finish(636, 0, 0)
@@ -290,6 +310,13 @@ Levels.CheckpointRadius = 13
 function Levels.reached(pos, target)
 	local d = pos - target
 	return Vector3.new(d.X, 0, d.Z).Magnitude < Levels.CheckpointRadius and math.abs(d.Y) < 6
+end
+
+Levels.SparkRadius = 5
+
+-- True when a runner whose feet are at `pos` can touch the spark at `target`.
+function Levels.touches(pos, target)
+	return (pos + Vector3.new(0, 2.5, 0) - target).Magnitude < Levels.SparkRadius
 end
 
 return Levels

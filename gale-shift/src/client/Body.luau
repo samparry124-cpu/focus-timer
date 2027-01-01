@@ -48,6 +48,8 @@ function Body.new(character)
 			hidden[d] = true
 		elseif d:IsA("Decal") then
 			hidden[d] = true
+		elseif d:IsA("Trail") then
+			d.Enabled = false -- only other players see it
 		end
 	end
 	character.DescendantAdded:Connect(hide)

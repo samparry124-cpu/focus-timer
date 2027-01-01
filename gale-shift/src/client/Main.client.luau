@@ -2,17 +2,24 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
+local SocialService = game:GetService("SocialService")
 local UserInputService = game:GetService("UserInputService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Flow = require(Shared:WaitForChild("Flow"))
 local Levels = require(Shared:WaitForChild("Levels"))
 local Motor = require(Shared:WaitForChild("Motor"))
+local Progress = require(Shared:WaitForChild("Progress"))
+local Track = require(Shared:WaitForChild("Track"))
 local Audio = require(script.Parent:WaitForChild("Audio"))
 local Body = require(script.Parent:WaitForChild("Body"))
 local Controls = require(script.Parent:WaitForChild("Controls"))
+local Ghost = require(script.Parent:WaitForChild("Ghost"))
 local Graphics = require(script.Parent:WaitForChild("Graphics"))
 local Hands = require(script.Parent:WaitForChild("Hands"))
 local Hud = require(script.Parent:WaitForChild("Hud"))
+local Menu = require(script.Parent:WaitForChild("Menu"))
+local Sparks = require(script.Parent:WaitForChild("Sparks"))
 
 local player = Players.LocalPlayer
 local STEP = 1 / 120
@@ -27,9 +34,15 @@ local level, motor = Levels[1], motors[1]
 local body, remotes
 local playing, loading = false, true -- nothing is drawn until the first city is ready
 local checkpoint, clock, runId = 1, 0, 0
-local bests = {}
+local flow = Flow.new()
+local path, splits = {}, {} -- this run's recording, and the ghost's checkpoint times
+local started = false -- the clock waits for the runner's first move
+local race -- { level, startAt } while racing
+local view -- saved progress, as the server last sent it
+local ghostMode = "mine"
+local invitations, invited = true, nil
 local lag, previous = 0, Vector3.zero
-local cam = { roll = 0, dip = 0, dipVel = 0, eye = 4.5, fov = BASE_FOV, turnLeft = 0, sway = true, bob = 0 }
+local cam = { roll = 0, dip = 0, dipVel = 0, eye = 4.5, fov = BASE_FOV, turnLeft = 0, sway = true, stride = 0 }
 local respawnAt
 
 local hands = Hands.new()
@@ -62,6 +75,7 @@ end
 local function place()
 	local cp = level.checkpoints[checkpoint]
 	motor:reset(cp.pos + Vector3.new(0, 0.1, 0))
+	flow:event("dead")
 	previous, lag, respawnAt = motor.pos, 0, nil
 	cam.roll, cam.dip, cam.dipVel, cam.turnLeft = 0, 0, 0, 0
 	Controls.clear()
@@ -73,60 +87,136 @@ local function place()
 	Hud.blink()
 end
 
-local function startCourse(id)
+local function ask(name, ...)
+	local folder = remotes
+	if not folder then
+		return nil
+	end
+	local ok, result = pcall(folder[name].InvokeServer, folder[name], ...)
+	return if ok then result else nil
+end
+
+local function setView(new)
+	if new then
+		view = new
+		Menu.profile(view)
+		hands:dress(Progress.outfit(view.profile.outfit))
+	end
+end
+
+local function fetchGhost(id, thisRun)
+	Ghost.set(nil, level.origin)
+	splits = {}
+	if ghostMode == "off" then
+		return
+	end
+	task.spawn(function()
+		local text = ask("GetGhost", id, ghostMode)
+		if text and runId == thisRun then
+			Ghost.set(text, level.origin)
+			if Ghost.points then
+				local targets = {}
+				for i, cp in level.checkpoints do
+					targets[i] = cp.pos - level.origin
+				end
+				splits = Track.splits(Ghost.points, targets, Levels.reached)
+			end
+		end
+	end)
+end
+
+local function leaveRace()
+	if race then
+		race = nil
+		remotes.Race:FireServer("leave")
+	end
+	Hud.countdown(nil)
+end
+
+local function startCourse(id, newRace)
 	if loading then
 		return
 	end
+	if not newRace then
+		leaveRace()
+	end
 	loading = true
 	playing = false
+	Menu.hide()
 	Hud.loading("Loading " .. Levels[id].name)
 	Graphics.load(Levels[id])
 	Hud.loading(nil)
 	loading = false
 	level, motor = Levels[id], motors[id]
-	checkpoint, clock = 1, 0
+	checkpoint, clock, started = 1, 0, false
+	race = newRace
+	flow = Flow.new()
+	path = {}
 	runId += 1
+	Hud.teach = view == nil or view.profile.runs < 3
+	Hud.split(nil)
+	Sparks.set(level, view and view.profile.sparks[tostring(id)])
+	fetchGhost(id, runId)
 	playing = true
 	hands:show(true)
-	Hud.hideMenu()
+	Hud.show(true)
+	Controls.show(true)
 	updateBeacon()
 	place()
-	if remotes then
-		remotes.StartRun:FireServer(id)
-	end
 end
 
-local function openMenu(title, text, color)
+local function stopPlaying()
 	playing = false
 	hands:show(false)
-	Hud.showMenu(title, text, color)
+	Hud.show(false)
+	Controls.show(false)
+	Ghost.hide()
+end
+
+local function openMenu()
+	stopPlaying()
+	leaveRace()
+	Menu.show()
 end
 
 local function finish()
-	local time, id, thisRun = clock, level.id, runId
-	local medal = Hud.medal(level, time)
+	local time, id, thisRun, before = clock, level.id, runId, view and view.profile
+	local medal = Progress.medal(level, time)
 	local line = Hud.format(time) .. (if medal then "   " .. medal .. " medal" else "")
 	local color = if medal then Hud.Colors.medal[medal] else nil
 	Audio.play("ping", 1)
-	openMenu(level.name .. " clear", line, color)
+	table.insert(path, motor.pos - level.origin)
+	local report = {
+		flow = flow.score,
+		chain = flow.best,
+		counts = flow.counts,
+		-- Sent as a plain list, because remotes drop gaps in arrays.
+		sparks = {},
+		ghost = if #path <= Track.MaxSeconds * Track.Rate then Track.encode(path) else nil,
+	}
+	for i = 1, #level.sparks do
+		report.sparks[i] = Sparks.taken[i] == true
+	end
+	race = nil
+	stopPlaying()
+	Menu.result(level, time, line, color)
 	task.spawn(function()
-		if not remotes then
-			return
-		end
-		local ok, result = pcall(remotes.FinishRun.InvokeServer, remotes.FinishRun, id, time)
-		if not ok or not result then
-			if not playing and runId == thisRun then
-				Hud.showMenu(level.name .. " clear", line .. "   (time not recorded)", color)
+		local result = ask("FinishRun", id, time, report)
+		local here = not playing and not loading and runId == thisRun
+		if not result then
+			if here then
+				Menu.say(line .. "   (run not recorded)", color)
 			end
 			return
 		end
-		bests[tostring(id)] = result.best
-		Hud.setBests(bests)
-		if not playing and runId == thisRun then
-			local extra = if result.isBest
-				then (if result.previous then string.format("   new best, by %.2fs", result.previous - time) else "   first time set")
-				else "   best " .. Hud.format(result.best)
-			Hud.showMenu(level.name .. " clear", line .. extra, color)
+		setView(result)
+		if here then
+			local extra = if result.place
+				then "   place " .. result.place .. " in the race"
+				elseif result.isBest then (if result.previous then string.format("   new best, by %.2fs", result.previous - time) else "   first time set")
+				else "   best " .. Hud.format(result.profile.bests[tostring(id)])
+			Menu.say(line .. extra, color)
+			Menu.earned(result, before)
 		end
 	end)
 end
@@ -137,10 +227,18 @@ local function checkCourse()
 		if Levels.reached(motor.pos, cp.pos) then
 			checkpoint = i
 			Audio.play("ping", 1.4)
+			if splits[i] then
+				Hud.split(clock - splits[i])
+			end
 			Hud.hint(cp.hint)
 			updateBeacon()
 			break
 		end
+	end
+	local touched, fresh = Sparks.check(motor.pos)
+	if touched then
+		Audio.play("ping", 2)
+		Hud.hint(if fresh then "Spark found. Finish the run to keep it." else "You already have this spark.")
 	end
 	if Levels.reached(motor.pos, level.goal) then
 		finish()
@@ -149,6 +247,10 @@ end
 
 local function onEvent(name)
 	Audio.event(name)
+	local points, move = flow:event(name)
+	if points then
+		Hud.move(points, move)
+	end
 	if name == "land" then
 		cam.dipVel -= 5
 	elseif name == "roll" then
@@ -169,7 +271,16 @@ Controls.onRespawn = function()
 end
 Controls.onRestart = function()
 	if playing then
-		task.spawn(startCourse, level.id)
+		if race then
+			Hud.hint("No restarts in a race. Use the last checkpoint instead.")
+		else
+			task.spawn(startCourse, level.id)
+		end
+	end
+end
+Controls.onRace = function()
+	if not loading and not race and remotes then
+		remotes.Race:FireServer("join")
 	end
 end
 Controls.onMenu = function()
@@ -182,7 +293,7 @@ end
 local slow, autoTier = 0, true
 local function setTier(tier)
 	Graphics.setTier(tier)
-	Hud.setTier(Graphics.tierNames[tier])
+	Menu.setTier(Graphics.tierNames[tier])
 end
 
 watchFrameRate = function(dt)
@@ -217,14 +328,44 @@ RunService:BindToRenderStep("Runner", Enum.RenderPriority.Camera.Value + 1, func
 
 	if playing then
 		local input = Controls.read(look)
+		if race then
+			-- Everyone is held on the line until the server's start time.
+			local left = race.startAt - workspace:GetServerTimeNow()
+			if left > 0 then
+				input.move, input.jump, input.crouch, input.sprint = Vector3.zero, false, false, false
+				input.jumpPressed, input.crouchPressed, input.turnPressed = false, false, false
+				Hud.countdown(tostring(math.ceil(left)))
+			elseif not started then
+				started = true
+				clock = -left -- a late arrival starts behind
+				-- The recording has to line up with the clock.
+				for _ = 1, math.floor(clock * Track.Rate) do
+					table.insert(path, motor.pos - level.origin)
+				end
+				Hud.countdown("GO")
+				Audio.play("ping", 1.6)
+				task.delay(0.8, Hud.countdown, nil)
+			end
+		elseif not started and (input.move.Magnitude > 0.1 or input.jumpPressed) then
+			started = true
+			if remotes then
+				remotes.StartRun:FireServer(level.id)
+			end
+		end
 		if input.turnPressed and cam.turnLeft <= 0 then
 			cam.turnLeft = math.pi
 		end
-		clock += dt
 		lag = math.min(lag + dt, 0.1)
 		while lag >= STEP and playing do
 			previous = motor.pos
+			if started then
+				if clock * Track.Rate >= #path and #path < Track.MaxSeconds * Track.Rate + 1 then
+					table.insert(path, motor.pos - level.origin)
+				end
+				clock += STEP
+			end
 			motor:step(STEP, input)
+			flow:update(STEP, motor.state)
 			lag -= STEP
 			input.jumpPressed, input.crouchPressed, input.turnPressed = false, false, false
 			for _, name in motor.events do
@@ -247,7 +388,11 @@ RunService:BindToRenderStep("Runner", Enum.RenderPriority.Camera.Value + 1, func
 			place()
 			look = horizontal(camera.CFrame.LookVector, look)
 		end
-		Hud.update(clock, motor)
+		if playing then
+			Hud.update(clock, motor, flow)
+			Ghost.update(clock, dt)
+			Sparks.update(os.clock())
+		end
 	end
 
 	if loading then
@@ -275,14 +420,24 @@ RunService:BindToRenderStep("Runner", Enum.RenderPriority.Camera.Value + 1, func
 		cam.dip += cam.dipVel * h
 		left -= h
 	end
-	local bob = 0
-	if cam.sway and (motor.state == "Ground" or motor.state == "WallRun") then
-		cam.bob += dt * math.clamp(speed * 0.34, 0, 14)
-		bob = math.sin(cam.bob * 2) * 0.09 * math.clamp(speed / 40, 0, 1)
+	-- One stride drives footsteps, arms and head bob together: a foot lands each time
+	-- it passes a multiple of pi.
+	local bob, lean = 0, 0
+	if playing and (motor.state == "Ground" or motor.state == "WallRun") and speed > 2 then
+		local was = cam.stride // math.pi
+		cam.stride += dt * math.clamp(speed * 0.34, 4, 14)
+		if cam.stride // math.pi ~= was then
+			Audio.foot(speed, motor.state == "WallRun")
+		end
+		if cam.sway then
+			local effort = math.clamp(speed / 40, 0, 1)
+			bob = -math.cos(cam.stride * 2) * 0.09 * effort
+			lean = math.cos(cam.stride) * 0.007 * effort
+		end
 	end
 	local eye = pos + Vector3.new(0, cam.eye + bob + (if cam.sway then cam.dip else 0), 0)
 	local view = CFrame.lookAt(eye, eye + camera.CFrame.LookVector)
-	camera.CFrame = view * CFrame.Angles(0, 0, cam.roll)
+	camera.CFrame = view * CFrame.Angles(0, 0, cam.roll + lean)
 	camera.Focus = CFrame.new(eye)
 	camera.FieldOfView = cam.fov
 	if not playing then
@@ -298,7 +453,7 @@ RunService:BindToRenderStep("Runner", Enum.RenderPriority.Camera.Value + 1, func
 	Graphics.update(dt, eye, camera.CFrame.LookVector, if playing then motor.vel else Vector3.zero, level.origin, motor.world)
 	watchFrameRate(dt)
 	if playing then
-		hands:update(dt, camera.CFrame, motor)
+		hands:update(dt, camera.CFrame, motor, cam.stride)
 	end
 end)
 
@@ -313,8 +468,41 @@ Graphics.Sky.onThunder = function()
 	Audio.play("thunder", 0.22)
 end
 Controls.start()
-Hud.start(Levels, {
+Hud.start(function()
+	Controls.onRace()
+end)
+Menu.start(Levels, {
 	pick = startCourse,
+	race = function()
+		if not remotes then
+			return
+		end
+		Menu.say("Waiting for another runner to join. Anyone in this server can.")
+		Controls.onRace()
+	end,
+	invite = function()
+		local ok, can = pcall(SocialService.CanSendGameInviteAsync, SocialService, player)
+		if ok and can then
+			pcall(SocialService.PromptGameInvite, SocialService, player)
+		else
+			Menu.say("Invites are not available here. They work once the game is published.")
+		end
+	end,
+	wear = function(id)
+		setView(ask("Wear", id))
+	end,
+	board = function(id)
+		return ask("GetBoard", id)
+	end,
+	ghost = function(i)
+		ghostMode = ({ "mine", "top", "off" })[i]
+	end,
+	invitations = function(on)
+		invitations = on
+		if not on then
+			Hud.banner(nil)
+		end
+	end,
 	sway = function(on)
 		cam.sway = on
 	end,
@@ -326,28 +514,76 @@ Hud.start(Levels, {
 		setTier(Graphics.tier % 3 + 1)
 	end,
 })
-Hud.setTier(Graphics.tierNames[Graphics.tier])
+Menu.setTier(Graphics.tierNames[Graphics.tier])
 motor:reset(level.checkpoints[1].pos)
 previous = motor.pos
+
+local function onRaceEvent(kind, info)
+	if kind == "open" then
+		invited = { level = info.level, closesAt = info.closesAt, joined = false }
+		local mine = invited
+		task.spawn(function()
+			while invited == mine do
+				local left = math.max(math.ceil(mine.closesAt - workspace:GetServerTimeNow()), 0)
+				local name = Levels[mine.level].name
+				if mine.joined then
+					Hud.banner(string.format("In the %s race. %d joined, starts in %ds", name, mine.joined, left))
+				elseif invitations then
+					local how = if UserInputService.KeyboardEnabled then "press J" else "tap here"
+					Hud.banner(string.format("Race on %s: %s to join (%ds)", name, how, left))
+				end
+				task.wait(0.25)
+			end
+		end)
+	elseif kind == "joined" and invited then
+		invited.joined = info
+	elseif kind == "closed" then
+		invited = nil
+		Hud.banner(nil)
+	elseif kind == "cancel" then
+		if playing then
+			Hud.hint(info)
+		else
+			Menu.say(info)
+		end
+	elseif kind == "grid" then
+		while loading do
+			task.wait()
+		end
+		startCourse(info.level, { startAt = info.startAt })
+	elseif kind == "placed" then
+		local words = string.format("%s finished in place %d, %s", info.name, info.place, Hud.format(info.time))
+		if playing then
+			Hud.hint(words)
+		end
+	elseif kind == "over" and race then
+		race = nil
+		Hud.hint("The race is over. Press T for a fresh run.")
+	end
+end
+
 Hud.loading("Building the city")
 task.spawn(function()
+	remotes = ReplicatedStorage:WaitForChild("Remotes")
+	remotes.Race.OnClientEvent:Connect(onRaceEvent)
+	setView(ask("GetProfile"))
+end)
+task.spawn(function()
 	Graphics.load(level)
+	local deadline = os.clock() + 4
+	while not view and os.clock() < deadline do
+		task.wait()
+	end
 	loading = false
 	Hud.loading(nil)
-	openMenu()
+	-- Someone new goes straight onto the first roof; the menu can wait.
+	if view and view.profile.runs == 0 then
+		startCourse(1)
+	else
+		openMenu()
+	end
 end)
 player.CharacterAdded:Connect(onCharacter)
 if player.Character then
 	task.spawn(onCharacter, player.Character)
 end
-
-task.spawn(function()
-	remotes = ReplicatedStorage:WaitForChild("Remotes")
-	local ok, saved = pcall(remotes.GetBests.InvokeServer, remotes.GetBests)
-	if ok and type(saved) == "table" then
-		for k, v in saved do
-			bests[k] = math.min(v, bests[k] or math.huge)
-		end
-		Hud.setBests(bests)
-	end
-end)

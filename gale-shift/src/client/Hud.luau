@@ -2,7 +2,8 @@
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
-local GuiService = game:GetService("GuiService")
+
+local Flow = require(game:GetService("ReplicatedStorage"):WaitForChild("Shared"):WaitForChild("Flow"))
 
 local Hud = {}
 
@@ -52,16 +53,10 @@ function Hud.format(t)
 	return string.format("%d:%05.2f", t // 60, t % 60)
 end
 
-function Hud.medal(level, t)
-	local m = level.medals
-	return if t <= m.gold then "gold" elseif t <= m.silver then "silver" elseif t <= m.bronze then "bronze" else nil
-end
+local gui, play, flowBox, flowScale, flowMove, flowScore, flowBar, splitText, countdown, banner, timer, speedFill, staminaFill, progress, hint, dot, fade, cover
+local hintToken, splitToken = 0, 0
 
-local gui, menu, play, heading, detail, timer, speedFill, staminaFill, progress, hint, dot, fade, cover, tierButton
-local cards = {}
-local hintToken = 0
-
-function Hud.start(levels, on)
+function Hud.start(onRace)
 	gui = make("ScreenGui", { Name = "GaleShift", ResetOnSpawn = false, IgnoreGuiInset = true }, Players.LocalPlayer:WaitForChild("PlayerGui"))
 
 	-- In-run display
@@ -141,112 +136,61 @@ function Hud.start(levels, on)
 	}, play)
 	corner(dot, 2)
 
-	-- Menu. Modal frees the mouse while it is open.
-	menu = make("TextButton", {
-		Size = UDim2.fromScale(1, 1),
-		BackgroundColor3 = INK,
-		BackgroundTransparency = 0.5,
-		AutoButtonColor = false,
-		Selectable = false,
-		Text = "",
-		Modal = true,
-	}, gui)
-	local box = make("Frame", {
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.fromScale(0.5, 0.5),
-		Size = UDim2.fromOffset(780, 430),
+	-- Flow: what the chain is worth, how long is left to extend it, and the last move.
+	flowBox = make("Frame", {
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -36, 0.42, 0),
+		Size = UDim2.fromOffset(210, 92),
 		BackgroundTransparency = 1,
-	}, menu)
-	local scale = make("UIScale", {}, box)
-	local function fit()
-		local s = workspace.CurrentCamera.ViewportSize
-		scale.Scale = math.clamp(math.min(s.X / 830, s.Y / 470), 0.4, 1.5)
+	}, play)
+	local right = { TextXAlignment = Enum.TextXAlignment.Right, TextStrokeTransparency = 0.7 }
+	flowScale = label(flowBox, "", 38, MINT, { Font = Enum.Font.Michroma, Size = UDim2.new(1, 0, 0, 40) })
+	flowMove = label(flowBox, "", 17, TEXT, { Position = UDim2.fromOffset(0, 42), Size = UDim2.new(1, 0, 0, 20) })
+	flowScore = label(flowBox, "", 14, DIM, { Position = UDim2.fromOffset(0, 72), Size = UDim2.new(1, 0, 0, 18) })
+	for _, l in { flowScale, flowMove, flowScore } do
+		for k, v in right do
+			l[k] = v
+		end
 	end
-	workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(fit)
-	fit()
-	heading = label(box, "GALE SHIFT", 46, TEXT, { Font = Enum.Font.Michroma, Size = UDim2.new(1, 0, 0, 54) })
-	detail = label(box, "", 18, DIM, { Position = UDim2.fromOffset(2, 58), Size = UDim2.new(1, 0, 0, 24) })
-
-	for i, level in ipairs(levels) do
-		local card = make("TextButton", {
-			Position = UDim2.fromOffset((i - 1) * 265, 106),
-			Size = UDim2.fromOffset(250, 210),
-			BackgroundColor3 = PANEL,
-			BackgroundTransparency = 0.12,
-			Text = "",
-		}, box)
-		corner(card, 12)
-		local accent = ({ CYAN, PINK, COPPER })[(i - 1) % 3 + 1]
-		local outline = make("UIStroke", {
-			Color = accent,
-			Thickness = 1.5,
-			Transparency = 0.5,
-			ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
-		}, card)
-		card.MouseEnter:Connect(function()
-			outline.Transparency = 0
-		end)
-		card.MouseLeave:Connect(function()
-			outline.Transparency = 0.5
-		end)
-		make("Frame", {
-			Position = UDim2.fromOffset(18, 20),
-			Size = UDim2.fromOffset(34, 4),
-			BackgroundColor3 = accent,
-			BorderSizePixel = 0,
-		}, card)
-		label(card, level.name, 24, TEXT, { Position = UDim2.fromOffset(18, 34), Size = UDim2.fromOffset(214, 28) })
-		label(card, level.blurb, 15, DIM, {
-			Font = Enum.Font.Gotham,
-			Position = UDim2.fromOffset(18, 66),
-			Size = UDim2.fromOffset(214, 40),
-			TextWrapped = true,
-			TextYAlignment = Enum.TextYAlignment.Top,
-		})
-		local best = label(card, "No time yet", 18, DIM, { Position = UDim2.fromOffset(18, 126), Size = UDim2.fromOffset(214, 24) })
-		label(card, "Gold  " .. Hud.format(level.medals.gold), 14, MEDAL.gold, {
-			Position = UDim2.fromOffset(18, 162),
-			Size = UDim2.fromOffset(214, 20),
-		})
-		card.Activated:Connect(function()
-			on.pick(level.id)
-		end)
-		cards[level.id] = { button = card, best = best, level = level }
-	end
-
-	label(box, "WASD move    SHIFT sprint    SPACE jump, climb    CTRL or C slide, roll    Q turn round", 15, TEXT, {
-		Position = UDim2.fromOffset(2, 336),
-		Size = UDim2.new(1, 0, 0, 20),
+	flowBar = make("Frame", {
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, 0, 0, 66),
+		Size = UDim2.new(1, 0, 0, 3),
+		BackgroundColor3 = MINT,
+		BorderSizePixel = 0,
+	}, flowBox)
+	splitText = label(play, "", 20, MINT, {
+		Position = UDim2.new(0.5, 0, 0, 112),
+		AnchorPoint = Vector2.new(0.5, 0),
+		Size = UDim2.fromOffset(300, 24),
+		TextXAlignment = Enum.TextXAlignment.Center,
+		TextStrokeTransparency = 0.6,
 	})
-	label(box, "R last checkpoint    T restart course    M menu    Gamepad: L2 sprint, A jump, B slide, X turn", 15, DIM, {
-		Position = UDim2.fromOffset(2, 360),
-		Size = UDim2.new(1, 0, 0, 20),
+	countdown = label(play, "", 84, TEXT, {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.36),
+		Size = UDim2.fromOffset(500, 100),
+		Font = Enum.Font.Michroma,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		TextStrokeTransparency = 0.6,
 	})
-	local function option(x, text)
-		local b = make("TextButton", {
-			Position = UDim2.fromOffset(x, 394),
-			Size = UDim2.fromOffset(190, 32),
-			BackgroundColor3 = PANEL,
-			Font = Enum.Font.GothamBold,
-			Text = text,
-			TextColor3 = TEXT,
-			TextSize = 15,
-		}, box)
-		corner(b, 8)
-		return b
-	end
-	local function toggle(x, name, changed)
-		local b, state = option(x, name .. ": on"), true
-		b.Activated:Connect(function()
-			state = not state
-			b.Text = name .. ": " .. (if state then "on" else "off")
-			changed(state)
-		end)
-	end
-	tierButton = option(0, "Graphics")
-	tierButton.Activated:Connect(on.graphics)
-	toggle(202, "Camera sway", on.sway)
-	toggle(404, "Lightning", on.lightning)
+	-- Race invitation, over the run and the menu alike.
+	banner = make("TextButton", {
+		AnchorPoint = Vector2.new(0.5, 0),
+		Position = UDim2.new(0.5, 0, 0, 12),
+		Size = UDim2.fromOffset(430, 34),
+		BackgroundColor3 = PANEL,
+		BackgroundTransparency = 0.15,
+		Font = Enum.Font.GothamBold,
+		TextColor3 = TEXT,
+		TextSize = 15,
+		Text = "",
+		Visible = false,
+		ZIndex = 8,
+	}, gui)
+	corner(banner, 8)
+	make("UIStroke", { Color = COPPER, Thickness = 1.5, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, banner)
+	banner.Activated:Connect(onRace)
 
 	fade = make("Frame", {
 		Size = UDim2.fromScale(1, 1),
@@ -268,43 +212,25 @@ function Hud.start(levels, on)
 	}, gui)
 end
 
-function Hud.setTier(name)
-	tierButton.Text = "Graphics: " .. name
-end
-
 -- Full-screen cover while a city is being built; nil takes it away.
 function Hud.loading(text)
 	cover.Visible = text ~= nil
 	cover.Text = text or ""
 end
 
-function Hud.setBests(bests)
-	for id, card in cards do
-		local t = bests[tostring(id)]
-		if t then
-			local medal = Hud.medal(card.level, t)
-			card.best.Text = "Best  " .. Hud.format(t) .. (if medal then "  " .. medal else "")
-			card.best.TextColor3 = if medal then MEDAL[medal] else TEXT
-		end
-	end
+function Hud.show(visible)
+	play.Visible = visible
 end
 
-function Hud.showMenu(title, text, color)
-	heading.Text = title or "GALE SHIFT"
-	detail.Text = text or "A storm is coming in. Pick a shift and outrun it over the neon."
-	detail.TextColor3 = color or DIM
-	menu.Visible, play.Visible = true, false
-	if UserInputService.GamepadEnabled then
-		GuiService.SelectedObject = cards[1].button
-	end
-end
-
-function Hud.hideMenu()
-	menu.Visible, play.Visible = false, true
-	GuiService.SelectedObject = nil
-end
-
-function Hud.update(t, motor)
+function Hud.update(t, motor, flow)
+	local chained = flow.chain > 0
+	flowBox.Visible = chained or flow.score > 0
+	flowScale.Text = if chained then string.format("x%.1f", flow:multiplier()) else ""
+	flowScale.TextColor3 = MINT:Lerp(PINK, (flow:multiplier() - 1) / 3)
+	flowBar.Size = UDim2.new(math.clamp(flow.left / Flow.Window, 0, 1), 0, 0, 3)
+	flowBar.BackgroundColor3 = flowScale.TextColor3
+	flowMove.Visible = chained
+	flowScore.Text = flow.score .. " flow"
 	local speed = motor:speed()
 	staminaFill.Size = UDim2.fromScale(motor.stamina, 1)
 	-- Pink while sprint is locked out after running dry.
@@ -315,11 +241,47 @@ function Hud.update(t, motor)
 	speedFill.BackgroundColor3 = MINT:Lerp(COPPER, math.clamp((speed - 30) / 20, 0, 1))
 end
 
+function Hud.move(points, name)
+	flowMove.Text = string.format("%s  +%d", name, points)
+end
+
+-- Ahead of or behind the ghost at a checkpoint.
+function Hud.split(delta)
+	splitToken += 1
+	local token = splitToken
+	splitText.Text = if delta then string.format("%+.2f", delta) else ""
+	splitText.TextColor3 = if delta and delta <= 0 then MINT else PINK
+	task.delay(2.5, function()
+		if token == splitToken then
+			splitText.Text = ""
+		end
+	end)
+end
+
+function Hud.countdown(text)
+	countdown.Text = text or ""
+end
+
+function Hud.banner(text)
+	banner.Visible = text ~= nil
+	banner.Text = text or ""
+end
+
 function Hud.progress(text)
 	progress.Text = text
 end
 
+-- New runners see the key next to each move; gamepads and touch have their own names.
+local KEYS = { JUMP = "JUMP (Space)", SPRINT = "SPRINT (Shift)", SLIDE = "SLIDE (Ctrl or C)", TURN = "TURN (Q)" }
+local PAD = { JUMP = "JUMP (A)", SPRINT = "SPRINT (L2)", SLIDE = "SLIDE (B)", TURN = "TURN (X)" }
+Hud.teach = false
+
 function Hud.hint(text)
+	if Hud.teach and text then
+		local last = UserInputService:GetLastInputType()
+		local names = if last.Name:find("Gamepad") then PAD elseif UserInputService.KeyboardEnabled then KEYS else {}
+		text = text:gsub("%u%u%u%u+", names)
+	end
 	hintToken += 1
 	local token = hintToken
 	hint.Text = text or ""
@@ -336,5 +298,6 @@ function Hud.blink()
 	TweenService:Create(fade, TweenInfo.new(0.35), { BackgroundTransparency = 1 }):Play()
 end
 
-Hud.Colors = { mint = MINT, copper = COPPER, medal = MEDAL }
+Hud.Colors = { ink = INK, panel = PANEL, text = TEXT, dim = DIM, mint = MINT, copper = COPPER, cyan = CYAN, pink = PINK, medal = MEDAL }
+Hud.make, Hud.label, Hud.corner = make, label, corner
 return Hud

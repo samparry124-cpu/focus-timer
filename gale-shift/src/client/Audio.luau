@@ -5,7 +5,7 @@ local Audio = {}
 local sounds = {}
 
 local FILES = {
-	step = { "rbxasset://sounds/action_footsteps_plastic.mp3", 0.35 },
+	foot = { "rbxasset://sounds/action_jump_land.mp3", 0.2 },
 	jump = { "rbxasset://sounds/action_jump.mp3", 0.35 },
 	land = { "rbxasset://sounds/action_jump_land.mp3", 0.5 },
 	wind = { "rbxasset://sounds/action_falling.mp3", 0 },
@@ -25,7 +25,6 @@ function Audio.start()
 	end
 	sounds.wind.Looped = true
 	sounds.wind:Play()
-	sounds.step.Looped = true
 end
 
 function Audio.play(name, pitch)
@@ -33,6 +32,14 @@ function Audio.play(name, pitch)
 	s.PlaybackSpeed = pitch or 1
 	s.TimePosition = 0
 	s:Play()
+end
+
+-- One footfall, called as each foot lands so it keeps time with the arms.
+local left = false
+function Audio.foot(speed, onWall)
+	left = not left
+	sounds.foot.Volume = 0.1 + 0.16 * math.clamp(speed / 42, 0, 1)
+	Audio.play("foot", (if onWall then 1.9 else 1.6) + (if left then 0.12 else 0))
 end
 
 local EVENTS = {
@@ -61,11 +68,6 @@ function Audio.update(motor, active)
 	local speed = motor.vel.Magnitude
 	sounds.wind.Volume = if active then math.clamp((speed - 22) / 60, 0, 0.6) else 0
 	sounds.wind.PlaybackSpeed = 0.8 + math.clamp(speed / 120, 0, 0.6)
-	local stepping = active and motor:speed() > 3 and (motor.state == "Ground" or motor.state == "WallRun")
-	if stepping ~= sounds.step.Playing then
-		sounds.step.Playing = stepping
-	end
-	sounds.step.PlaybackSpeed = 0.9 + motor:speed() / 45
 end
 
 return Audio

@@ -77,7 +77,7 @@ end
 function Hands.new()
 	local model = Instance.new("Model")
 	model.Name = "Hands"
-	local self = setmetatable({ model = model, arms = {}, phase = 0 }, Hands)
+	local self = setmetatable({ model = model, arms = {} }, Hands)
 	for _, side in { -1, 1 } do
 		table.insert(self.arms, buildArm(model, side))
 	end
@@ -85,23 +85,39 @@ function Hands.new()
 	return self
 end
 
+-- One arm of a run. `swing` goes from -1 (elbow driven back, hand by the hip) to 1
+-- (hand up in front of the chest). The elbow stays bent the whole way, and the hand
+-- travels on an arc and crosses slightly inwards at the front.
+local function pump(side, swing, effort)
+	local f = (swing + 1) / 2
+	local front = Vector3.new(side * 0.42, -0.95 + 0.4 * effort, -1.5 - 0.3 * effort)
+	local middle = Vector3.new(side * 0.8, -1.3, -1.25)
+	local back = Vector3.new(side * (0.92 + 0.08 * effort), -1.35 - 0.45 * effort, -1.05 + 0.5 * effort)
+	local at = back:Lerp(middle, f):Lerp(middle:Lerp(front, f), f)
+	-- Forearm tips up as the hand comes forward; palms face each other, thumbs up.
+	local pitch = 0.1 + (0.35 + 0.6 * effort) * f
+	return CFrame.new(at) * CFrame.Angles(pitch, side * (0.1 + 0.3 * f), -side * 1.15)
+end
+
 -- Where the wrist is relative to the camera, and how far the fingers are curled
--- (0 flat, 1 fist). side: -1 left, 1 right.
-local function pose(motor, side, phase)
+-- (0 flat, 1 fist). side: -1 left, 1 right. A foot lands each time `stride` passes
+-- a multiple of pi, which is when the arms are at the ends of their swing.
+local function pose(motor, side, stride)
 	local state, t = motor.state, motor.stateTime
-	local swing = math.sin(phase + (if side > 0 then math.pi else 0))
+	local swing = math.cos(stride) * side
 	if state == "Ground" then
-		local a = math.clamp(motor:speed() / 42, 0, 1)
-		return CFrame.new(side * (0.95 - 0.25 * a), -1.2 + 0.4 * a * math.max(swing, 0), -1.25 - 0.55 * a * swing)
-			* CFrame.Angles(0.35 + 0.6 * a * math.max(swing, 0), side * 0.3, -side * 0.5 * a),
-			0.35 + 0.5 * a
+		local effort = math.clamp(motor:speed() / 40, 0, 1)
+		local breath = 0.03 * math.sin(motor.time * 1.8)
+		local rest = CFrame.new(side * 0.98, -1.42 + breath, -1.2) * CFrame.Angles(0.25, side * 0.2, -side * 0.5)
+		-- Arms come up into the run as soon as the runner gets going.
+		return rest:Lerp(pump(side, swing, effort), math.clamp(effort * 3, 0, 1)), 0.35 + 0.35 * effort
 	elseif state == "Slide" then
 		return CFrame.new(side * 1.2, if side > 0 then -0.75 else -1.15, -1.25) * CFrame.Angles(0.25, -side * 0.45, side * 0.35), 0.15
 	elseif state == "WallRun" then
 		if side == motor.wallSide then
-			return CFrame.new(side * 1.2, -0.15 + 0.1 * swing, -1.45) * CFrame.Angles(0.9, -side * 0.7, side * 0.3), 0
+			return CFrame.new(side * 1.2, -0.15 + 0.12 * swing, -1.45 - 0.15 * swing) * CFrame.Angles(0.9, -side * 0.7, side * 0.3), 0
 		end
-		return CFrame.new(side * 1, -1 + 0.2 * swing, -1.25 - 0.3 * swing) * CFrame.Angles(0.45, side * 0.25, 0), 0.6
+		return pump(side, swing, 0.8), 0.6
 	elseif state == "Climb" then
 		local reach = math.sin(t * 14 + (if side > 0 then math.pi else 0))
 		return CFrame.new(side * 0.6, 0.05 + 0.45 * reach, -1.35) * CFrame.Angles(1.2, 0, 0), 0.25
@@ -117,12 +133,12 @@ local function pose(motor, side, phase)
 	return CFrame.new(side * (1 + 0.25 * fall), -0.9 + 0.4 * flail, -1.35) * CFrame.Angles(0.45 + 0.3 * flail, -side * 0.15, side * 0.2), 0.1
 end
 
-function Hands:update(dt, camera, motor)
-	self.phase += dt * math.clamp(motor:speed() * 0.34, 0, 14)
-	local k = 1 - math.exp(-16 * dt)
+function Hands:update(dt, camera, motor, stride)
+	-- Ease into a new pose, then follow it closely so the swing keeps time with the feet.
+	local k = 1 - math.exp(-(14 + 70 * math.clamp(motor.stateTime / 0.25, 0, 1)) * dt)
 	local glow = if motor.exhausted then SPENT else FRESH
 	for _, arm in self.arms do
-		local target, curl = pose(motor, arm.side, self.phase)
+		local target, curl = pose(motor, arm.side, stride)
 		arm.offset = arm.offset:Lerp(target, k)
 		arm.curl += (curl - arm.curl) * k
 		local wrist = camera * arm.offset
@@ -140,6 +156,20 @@ function Hands:update(dt, camera, motor)
 				joint *= CFrame.Angles(-(0.12 + arm.curl * 1.35) * finger.bend, 0, 0)
 				part.CFrame = joint * CFrame.new(0, 0, -finger.lengths[i] / 2)
 				joint *= CFrame.new(0, 0, -finger.lengths[i])
+			end
+		end
+	end
+end
+
+-- Jacket colours from an outfit in Progress.
+function Hands:dress(outfit)
+	local j, a = outfit.jacket, outfit.accent
+	for _, arm in self.arms do
+		for _, f in arm.fixed do
+			if f.part.Material == M.Fabric then
+				f.part.Color = Color3.fromRGB(j[1], j[2], j[3])
+			elseif f.part.Material == M.Neon then
+				f.part.Color = Color3.fromRGB(a[1], a[2], a[3])
 			end
 		end
 	end

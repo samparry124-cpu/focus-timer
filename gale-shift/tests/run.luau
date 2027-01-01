@@ -2,6 +2,7 @@
 local process = require("@lune/process")
 local Vector3 = require("@lune/roblox").Vector3
 local load = require("./load")
+local Bot = require("./bot")
 local Motor, Levels = load("Motor"), load("Levels")
 
 local DT = 1 / 120
@@ -13,71 +14,31 @@ local function check(name, ok, detail)
 		failed += 1
 	end
 end
-local function flat(v)
-	return Vector3.new(v.X, 0, v.Z)
-end
 
 -- Runs one course from checkpoint `from` with the scripted bot.
+local paths = {}
 local function runBot(level, from, noSprint)
 	local m = Motor.new(level.boxes, level.zips, level.killY)
 	local start = level.checkpoints[from]
 	m:reset(start.pos + Vector3.new(0, 0.1, 0))
-	-- A checkpoint start skips the waypoints that lie before it.
-	local i = 1
-	if from > 1 then
-		i = level.resume[from]
-	end
-	local look, hold, holdKey, turned = start.face, 0, nil, 0
+	local bot = Bot.new(level, from, noSprint)
 	local t, reached, lines = 0, { [from] = true }, {}
 	local resume = { [1] = 1 }
 	while t < 120 do
-		local wp = level.route[i]
-		if not wp then
+		local input = bot:input(m, if verbose
+			then function(i, wp)
+				table.insert(lines, string.format("   wp %d %-8s t=%.2f v=%.1f %s", i, wp.act or "-", t, m:speed(), tostring(m.pos - level.origin)))
+			end
+			else nil)
+		if not input then
 			return false, t, "ran out of route at " .. tostring(m.pos - level.origin), resume
 		end
-		local input = { jumpPressed = false, crouchPressed = false, turnPressed = false }
-		local to = flat(wp.pos - m.pos)
-		if turned > 0 then
-			turned -= DT
-			if turned <= 0 then
-				input.jumpPressed, hold, holdKey = true, 0.4, "jump"
-				i += 1
-			end
-		else
-			if to.Magnitude > 0.5 then
-				look = to.Unit
-			end
-			local near = to.Magnitude < (if wp.act == "turnjump" then 4 else 1.2)
-			if wp.act == "roll" then
-				-- Timed by the fall, as a player would.
-				near = m.state == "Air" and m.vel.Y < -52
-			end
-			if near and (not wp.wait or m.state == wp.wait) then
-				if verbose and wp.act ~= "turnjump" then
-					table.insert(lines, string.format("   wp %d %-8s t=%.2f v=%.1f %s", i, wp.act or "-", t, m:speed(), tostring(m.pos - level.origin)))
-				end
-				if wp.act == "turnjump" then
-					-- Keep climbing for a moment, then turn and leap.
-					if m.vel.Y < 12 then
-						input.turnPressed, turned = true, 0.2
-						look = flat(level.route[i + 1].pos - m.pos).Unit
-					end
-				else
-					if wp.act == "jump" then
-						input.jumpPressed, hold, holdKey = true, 0.4, "jump"
-					elseif wp.act == "slide" or wp.act == "roll" then
-						input.crouchPressed, hold, holdKey = true, wp.hold, "crouch"
-					end
-					i += 1
-				end
-			end
-		end
-		hold = math.max(hold - DT, 0)
-		input.look, input.move, input.sprint = look, look, not noSprint
-		input.jump = holdKey == "jump" and hold > 0
-		input.crouch = holdKey == "crouch" and hold > 0
 		m:step(DT, input)
 		t += DT
+		if from == 1 and not noSprint then
+			paths[level.id] = paths[level.id] or {}
+			table.insert(paths[level.id], m.pos - level.origin)
+		end
 		if verbose then
 			for _, e in m.events do
 				table.insert(lines, string.format("      %-9s t=%.2f v=%.1f %s", e, t, m:speed(), tostring(m.pos - level.origin)))
@@ -87,11 +48,11 @@ local function runBot(level, from, noSprint)
 		for c, cp in level.checkpoints do
 			if not reached[c] and Levels.reached(m.pos, cp.pos) then
 				reached[c] = true
-				resume[c] = i
+				resume[c] = bot.i
 			end
 		end
 		if m.dead then
-			return false, t, "died heading for waypoint " .. i .. " at " .. tostring(m.pos - level.origin), resume, lines
+			return false, t, "died heading for waypoint " .. bot.i .. " at " .. tostring(m.pos - level.origin), resume, lines
 		end
 		if Levels.reached(m.pos, level.goal) then
 			for c = from, #level.checkpoints do
@@ -102,7 +63,7 @@ local function runBot(level, from, noSprint)
 			return true, t, nil, resume, lines
 		end
 	end
-	return false, t, "timed out at waypoint " .. i .. " " .. m.state .. " " .. tostring(m.pos - level.origin), resume, lines
+	return false, t, "timed out at waypoint " .. bot.i .. " " .. m.state .. " " .. tostring(m.pos - level.origin), resume, lines
 end
 
 for _, level in ipairs(Levels) do
@@ -125,6 +86,110 @@ for _, level in ipairs(Levels) do
 		end
 	end
 end
+
+-- Progress rules -------------------------------------------------------------
+local Flow, Track, Progress = load("Flow"), load("Track"), load("Progress")
+local World = load("World")
+
+for _, level in ipairs(Levels) do
+	local world, lost = World.new(level.boxes), {}
+	for i, s in level.sparks do
+		-- On the line, or standing height above a roof that nothing else covers.
+		local onLine = false
+		for _, p in paths[level.id] do
+			if Levels.touches(p + level.origin, s) then
+				onLine = true
+				break
+			end
+		end
+		local hit, inside = World.ray(world:near(s, 8), s, Vector3.new(0, -1, 0), 6)
+		if inside or not (onLine or hit) then
+			table.insert(lost, i)
+		end
+	end
+	check(level.name .. " has five sparks within reach", #level.sparks == 5 and #lost == 0, table.concat(lost, ","))
+end
+
+local flow = Flow.new()
+for _ = 1, 3 do
+	for _, e in { "wallrun", "walljump", "slide" } do
+		flow:event(e)
+	end
+end
+check("chained moves multiply", flow:multiplier() == 2.5 and flow.chain == 9)
+local before = flow.chain
+flow:event("slide")
+check("repeating a move does not grow the chain", flow.chain == before)
+flow:update(Flow.Window + 0.1, "Ground")
+check("a pause ends the chain but keeps the score", flow.chain == 0 and flow.score > 300)
+flow:event("vault")
+flow:update(10, "WallRun")
+check("a long wall-run holds the chain", flow.chain == 1)
+flow:event("hardland")
+check("a bad landing ends it", flow.chain == 0)
+
+local path = {}
+for i = 1, #paths[1], 12 do
+	table.insert(path, paths[1][i])
+end
+local text = Track.encode(path)
+local back = Track.decode(text)
+local worst = 0
+for i, p in path do
+	worst = math.max(worst, (p - back[i]).Magnitude)
+end
+check("a recorded run survives saving", #back == #path and worst < 0.1, #text .. " characters")
+local at = Track.sample(back, 5)
+check("a ghost is where the runner was", (at - paths[1][601]).Magnitude < 1)
+check("a ghost ends with its run", Track.sample(back, 500) == nil)
+check("junk recordings are refused", not Track.decode("1,2,x") and not Track.decode("") and not Track.decode(5) and not Track.decode(string.rep("1,", 20000)))
+local targets = {}
+for i, cp in Levels[1].checkpoints do
+	targets[i] = cp.pos - Levels[1].origin
+end
+local splits = Track.splits(back, targets, Levels.reached)
+local ordered = #splits == #targets
+for i = 2, #splits do
+	ordered = ordered and splits[i] > splits[i - 1]
+end
+check("splits come from the recording", ordered)
+
+local function report(over)
+	local r = { time = 15, flow = 500, chain = 6, counts = { wallrun = 2 }, sparks = {} }
+	for k, v in over or {} do
+		r[k] = v
+	end
+	return r
+end
+local pr = Progress.new()
+Progress.finish(pr, Levels[1], report({ sparks = { 1, 2 } }), 100)
+check("a first run ranks a new player up", Progress.rank(pr.xp) >= 2, pr.xp .. " xp")
+local had = pr.xp
+Progress.finish(pr, Levels[1], report({ sparks = { 1, 2 }, time = 30 }), 100)
+check("sparks and the daily streak pay once", pr.streak.count == 1 and Progress.sparkCount(pr) == 2 and pr.xp - had < had)
+check("a slower run keeps the best time", pr.bests["1"] == 15)
+Progress.finish(pr, Levels[1], report(), 101)
+Progress.finish(pr, Levels[1], report(), 102)
+check("days in a row add up", pr.streak.count == 3)
+Progress.finish(pr, Levels[1], report(), 104)
+check("a missed day does not wipe the streak", pr.streak.count == 3)
+local distinct = true
+for day = 1, 400 do
+	local j = Progress.jobsFor(day)
+	distinct = distinct and j[1] ~= j[2] and j[2] ~= j[3] and j[1] ~= j[3]
+end
+check("three different jobs every day", distinct)
+local busy = Progress.new()
+local big = {}
+for move in Flow.Moves do
+	big[move] = 50
+end
+Progress.finish(busy, Levels[1], report({ counts = big, flow = 5000, chain = 30 }), 7)
+Progress.finish(busy, Levels[1], report({ counts = big }), 7)
+Progress.finish(busy, Levels[1], report({ counts = big }), 7)
+check("finishing all jobs pays the bonus once", busy.jobs.paid.all == true)
+local fixed = Progress.repair({ xp = "lots", runs = 4, streak = {}, jobs = { have = 3 } })
+check("damaged saves are repaired", fixed.xp == 0 and fixed.runs == 4 and fixed.streak.count == 0 and type(fixed.jobs.have) == "table")
 
 -- Movement rules -----------------------------------------------------------
 local CFrame = require("@lune/roblox").CFrame

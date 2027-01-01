@@ -3,7 +3,7 @@ local GuiService = game:GetService("GuiService")
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 
-local Controls = { onRespawn = nil, onRestart = nil, onMenu = nil }
+local Controls = { onRespawn = nil, onRestart = nil, onMenu = nil, onRace = nil }
 
 local KEYS = {
 	[Enum.KeyCode.Space] = "jump",
@@ -21,6 +21,8 @@ local KEYS = {
 	[Enum.KeyCode.DPadUp] = "restart",
 	[Enum.KeyCode.M] = "menu",
 	[Enum.KeyCode.DPadDown] = "menu",
+	[Enum.KeyCode.J] = "race",
+	[Enum.KeyCode.DPadRight] = "race",
 }
 
 local held = {} -- [action] = number of keys holding it
@@ -34,6 +36,7 @@ local function press(action)
 		then Controls.onRespawn
 		elseif action == "restart" then Controls.onRestart
 		elseif action == "menu" then Controls.onMenu
+		elseif action == "race" then Controls.onRace
 		else nil
 	if callback then
 		callback()
@@ -93,6 +96,14 @@ local function touchButtons(playerGui)
 	button("SLIDE", "crouch", -130, -28, 76)
 	button("TURN", "turn", -32, -140, 64)
 	button("RETRY", "respawn", -32, -214, 56)
+	-- Top right, clear of the thumbs.
+	local menu = button("MENU", "menu", -16, 0, 52)
+	menu.AnchorPoint = Vector2.new(1, 0)
+	menu.Position = UDim2.new(1, -16, 0, 60)
+	local again = button("RESTART", "restart", 0, 0, 52)
+	again.AnchorPoint = Vector2.new(1, 0)
+	again.Position = UDim2.new(1, -76, 0, 60)
+	again.TextSize = 10
 	gui.Parent = playerGui
 
 	-- Roblox's own jump button would sit under ours.
@@ -138,6 +149,14 @@ function Controls.start()
 	end)
 	if UserInputService.TouchEnabled then
 		Controls.touchGui = touchButtons(player:WaitForChild("PlayerGui"))
+		Controls.touchGui.Enabled = false
+	end
+end
+
+-- On-screen buttons are only there during a run, so they never cover the menu.
+function Controls.show(visible)
+	if Controls.touchGui then
+		Controls.touchGui.Enabled = visible
 	end
 end
 

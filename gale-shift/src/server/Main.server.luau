@@ -5,7 +5,6 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Levels = require(ReplicatedStorage.Shared.Levels)
-local Scenery = require(script.Parent.Scenery)
 
 -- The client does its own collision, so runners touch nothing in the physics engine.
 PhysicsService:RegisterCollisionGroup("Runner")
@@ -25,7 +24,16 @@ local getBests = Instance.new("RemoteFunction")
 getBests.Name = "GetBests"
 getBests.Parent = remotes
 
-Scenery.build(Levels)
+-- Somewhere for characters to appear before the client takes over. Each client
+-- builds the scenery itself.
+local spawn = Instance.new("SpawnLocation")
+spawn.Anchored = true
+spawn.CanCollide = false
+spawn.Transparency = 1
+spawn.Neutral = true
+spawn.Duration = 0
+spawn.CFrame = CFrame.new(Levels[1].origin)
+spawn.Parent = workspace
 remotes.Parent = ReplicatedStorage
 
 -- Best times ------------------------------------------------------------

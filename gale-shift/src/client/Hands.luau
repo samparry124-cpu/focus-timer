@@ -1,23 +1,77 @@
--- Gloved hands in front of the camera, posed from what the runner is doing.
+-- The runner's arms in front of the camera: jacket sleeves, armoured gloves with
+-- jointed fingers, and a wrist strip that shows stamina.
 local Hands = {}
 Hands.__index = Hands
 
-local SLEEVE = Color3.fromRGB(34, 34, 52)
-local GLOVE = Color3.fromRGB(64, 64, 84)
-local BAND = Color3.fromRGB(38, 208, 255)
+local JACKET = Color3.fromRGB(38, 42, 60)
+local PANEL = Color3.fromRGB(74, 80, 102)
+local GLOVE = Color3.fromRGB(26, 27, 36)
+local PLATE = Color3.fromRGB(112, 118, 138)
+local FRESH = Color3.fromRGB(38, 208, 255)
+local SPENT = Color3.fromRGB(255, 48, 140)
 
-local function piece(parent, size, color)
+local M = Enum.Material
+
+local function piece(parent, size, color, material, shape)
 	local p = Instance.new("Part")
 	p.Anchored = true
 	p.CanCollide = false
 	p.CanTouch = false
 	p.CanQuery = false
 	p.CastShadow = false
-	p.Material = Enum.Material.Fabric
+	p.Material = material
+	p.Shape = shape or Enum.PartType.Block
 	p.Size = size
 	p.Color = color
 	p.Parent = parent
 	return p
+end
+
+-- Everything is measured from the wrist, with the fingers along -Z and palm down.
+local function buildArm(model, side)
+	local cylinder = Enum.PartType.Cylinder
+	local along = CFrame.Angles(0, math.pi / 2, 0)
+	local arm = { side = side, offset = CFrame.new(side, -3, -1), curl = 0.5, fixed = {}, fingers = {} }
+	local function fix(part, cf)
+		table.insert(arm.fixed, { part = part, cf = cf })
+		return part
+	end
+	-- Sleeve, widening towards the elbow
+	fix(piece(model, Vector3.new(0.62, 0.36, 0.36), JACKET, M.Fabric, cylinder), CFrame.new(0, 0, 0.5) * along)
+	fix(piece(model, Vector3.new(0.7, 0.43, 0.43), JACKET, M.Fabric, cylinder), CFrame.new(0, -0.01, 1.05) * along)
+	fix(piece(model, Vector3.new(0.9, 0.5, 0.5), JACKET, M.Fabric, cylinder), CFrame.new(0, -0.02, 1.75) * along)
+	fix(piece(model, Vector3.new(0.1, 0.42, 0.42), PANEL, M.Metal, cylinder), CFrame.new(0, 0, 0.2) * along)
+	fix(piece(model, Vector3.new(0.24, 0.06, 0.8), PANEL, M.Metal), CFrame.new(0, 0.2, 0.85))
+	fix(piece(model, Vector3.new(0.05, 0.03, 0.7), FRESH, M.Neon), CFrame.new(side * 0.16, 0.19, 0.85))
+	-- Wrist display
+	fix(piece(model, Vector3.new(0.3, 0.07, 0.34), GLOVE, M.Metal), CFrame.new(0, 0.2, 0.3))
+	arm.strip = piece(model, Vector3.new(0.22, 0.02, 0.26), FRESH, M.Neon)
+	-- Glove
+	fix(piece(model, Vector3.new(0.36, 0.17, 0.36), GLOVE, M.Leather), CFrame.new(0, 0, -0.16))
+	fix(piece(model, Vector3.new(0.3, 0.05, 0.2), PLATE, M.Metal), CFrame.new(0, 0.1, -0.12))
+	fix(piece(model, Vector3.new(0.34, 0.08, 0.08), PLATE, M.Metal), CFrame.new(0, 0.07, -0.32))
+	for i = 0, 3 do
+		local long = if i == 1 or i == 2 then 0.2 else 0.17
+		table.insert(arm.fingers, {
+			base = CFrame.new(-0.135 + i * 0.09, 0.01, -0.34),
+			lengths = { long, long * 0.8 },
+			bend = 1,
+			parts = {
+				piece(model, Vector3.new(0.078, 0.09, long), GLOVE, M.Leather),
+				piece(model, Vector3.new(0.072, 0.08, long * 0.8), GLOVE, M.Leather),
+			},
+		})
+	end
+	table.insert(arm.fingers, {
+		base = CFrame.new(-side * 0.2, -0.02, -0.1) * CFrame.Angles(0, side * 0.7, 0),
+		lengths = { 0.18, 0.14 },
+		bend = 0.5,
+		parts = {
+			piece(model, Vector3.new(0.09, 0.1, 0.18), GLOVE, M.Leather),
+			piece(model, Vector3.new(0.08, 0.09, 0.14), GLOVE, M.Leather),
+		},
+	})
+	return arm
 end
 
 function Hands.new()
@@ -25,59 +79,69 @@ function Hands.new()
 	model.Name = "Hands"
 	local self = setmetatable({ model = model, arms = {}, phase = 0 }, Hands)
 	for _, side in { -1, 1 } do
-		local band = piece(model, Vector3.new(0.46, 0.46, 0.12), BAND)
-		band.Material = Enum.Material.Neon
-		table.insert(self.arms, {
-			side = side,
-			sleeve = piece(model, Vector3.new(0.42, 0.42, 1.5), SLEEVE),
-			band = band,
-			glove = piece(model, Vector3.new(0.4, 0.3, 0.55), GLOVE),
-			offset = CFrame.new(side, -3, -1),
-		})
+		table.insert(self.arms, buildArm(model, side))
 	end
 	model.Parent = workspace.CurrentCamera
 	return self
 end
 
--- Where the wrist is relative to the camera. side: -1 left, 1 right.
+-- Where the wrist is relative to the camera, and how far the fingers are curled
+-- (0 flat, 1 fist). side: -1 left, 1 right.
 local function pose(motor, side, phase)
 	local state, t = motor.state, motor.stateTime
 	local swing = math.sin(phase + (if side > 0 then math.pi else 0))
 	if state == "Ground" then
-		local a = math.clamp(motor:speed() / 40, 0, 1)
-		return CFrame.new(side * (0.95 - 0.2 * a), -1.35 + 0.35 * a * math.max(swing, 0), -1.3 - 0.55 * a * swing)
-			* CFrame.Angles(0.3 + 0.5 * a * math.max(swing, 0), side * 0.25, 0)
+		local a = math.clamp(motor:speed() / 42, 0, 1)
+		return CFrame.new(side * (0.95 - 0.25 * a), -1.2 + 0.4 * a * math.max(swing, 0), -1.25 - 0.55 * a * swing)
+			* CFrame.Angles(0.35 + 0.6 * a * math.max(swing, 0), side * 0.3, -side * 0.5 * a),
+			0.35 + 0.5 * a
 	elseif state == "Slide" then
-		return CFrame.new(side * 1.25, if side > 0 then -0.9 else -1.3, -1.2) * CFrame.Angles(0.2, -side * 0.4, side * 0.3)
+		return CFrame.new(side * 1.2, if side > 0 then -0.75 else -1.15, -1.25) * CFrame.Angles(0.25, -side * 0.45, side * 0.35), 0.15
 	elseif state == "WallRun" then
 		if side == motor.wallSide then
-			return CFrame.new(side * 1.25, -0.25 + 0.1 * swing, -1.5) * CFrame.Angles(0.7, -side * 0.7, 0)
+			return CFrame.new(side * 1.2, -0.15 + 0.1 * swing, -1.45) * CFrame.Angles(0.9, -side * 0.7, side * 0.3), 0
 		end
-		return CFrame.new(side * 1.05, -1.1 + 0.2 * swing, -1.3 - 0.3 * swing) * CFrame.Angles(0.4, side * 0.2, 0)
+		return CFrame.new(side * 1, -1 + 0.2 * swing, -1.25 - 0.3 * swing) * CFrame.Angles(0.45, side * 0.25, 0), 0.6
 	elseif state == "Climb" then
 		local reach = math.sin(t * 14 + (if side > 0 then math.pi else 0))
-		return CFrame.new(side * 0.65, 0.1 + 0.45 * reach, -1.35) * CFrame.Angles(1.1, 0, 0)
+		return CFrame.new(side * 0.6, 0.05 + 0.45 * reach, -1.35) * CFrame.Angles(1.2, 0, 0), 0.25
 	elseif state == "Mantle" then
 		local a = math.clamp(t / motor.mantle.time, 0, 1)
-		return CFrame.new(side * 0.7, 0.2 - 1.5 * a, -1.5) * CFrame.Angles(0.5 - 0.6 * a, side * 0.15, 0)
+		return CFrame.new(side * 0.65, 0.15 - 1.4 * a, -1.4) * CFrame.Angles(0.4 - 0.5 * a, side * 0.2, 0), 0.3
 	elseif state == "Zip" then
-		return CFrame.new(side * 0.28, 1, -0.95) * CFrame.Angles(1.3, 0, 0)
+		return CFrame.new(side * 0.26, 0.95, -0.95) * CFrame.Angles(1.35, 0, 0), 1
 	end
 	-- Air: arms spread, and windmill a little in a long fall.
 	local fall = math.clamp(-motor.vel.Y / 70, 0, 1)
 	local flail = math.sin(motor.time * 11 + side) * fall
-	return CFrame.new(side * (1.05 + 0.25 * fall), -1 + 0.4 * flail, -1.4) * CFrame.Angles(0.4 + 0.3 * flail, -side * 0.2, 0)
+	return CFrame.new(side * (1 + 0.25 * fall), -0.9 + 0.4 * flail, -1.35) * CFrame.Angles(0.45 + 0.3 * flail, -side * 0.15, side * 0.2), 0.1
 end
 
 function Hands:update(dt, camera, motor)
 	self.phase += dt * math.clamp(motor:speed() * 0.34, 0, 14)
 	local k = 1 - math.exp(-16 * dt)
+	local glow = if motor.exhausted then SPENT else FRESH
 	for _, arm in self.arms do
-		arm.offset = arm.offset:Lerp(pose(motor, arm.side, self.phase), k)
+		local target, curl = pose(motor, arm.side, self.phase)
+		arm.offset = arm.offset:Lerp(target, k)
+		arm.curl += (curl - arm.curl) * k
 		local wrist = camera * arm.offset
-		arm.glove.CFrame = wrist * CFrame.new(0, 0, -0.25)
-		arm.band.CFrame = wrist * CFrame.new(0, 0, 0.08)
-		arm.sleeve.CFrame = wrist * CFrame.new(0, 0, 0.85)
+		for _, f in arm.fixed do
+			f.part.CFrame = wrist * f.cf
+		end
+		-- The strip empties towards the elbow as stamina runs out.
+		local full = math.max(motor.stamina, 0.04)
+		arm.strip.Size = Vector3.new(0.22, 0.02, 0.26 * full)
+		arm.strip.CFrame = wrist * CFrame.new(0, 0.245, 0.43 - 0.13 * full)
+		arm.strip.Color = glow
+		for _, finger in arm.fingers do
+			local joint = wrist * finger.base
+			for i, part in finger.parts do
+				joint *= CFrame.Angles(-(0.12 + arm.curl * 1.35) * finger.bend, 0, 0)
+				part.CFrame = joint * CFrame.new(0, 0, -finger.lengths[i] / 2)
+				joint *= CFrame.new(0, 0, -finger.lengths[i])
+			end
+		end
 	end
 end
 

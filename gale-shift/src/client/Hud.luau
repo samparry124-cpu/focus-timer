@@ -57,11 +57,11 @@ function Hud.medal(level, t)
 	return if t <= m.gold then "gold" elseif t <= m.silver then "silver" elseif t <= m.bronze then "bronze" else nil
 end
 
-local gui, menu, play, heading, detail, timer, speedFill, staminaFill, progress, hint, dot, fade
+local gui, menu, play, heading, detail, timer, speedFill, staminaFill, progress, hint, dot, fade, cover, tierButton
 local cards = {}
 local hintToken = 0
 
-function Hud.start(levels, onPick, onSway)
+function Hud.start(levels, on)
 	gui = make("ScreenGui", { Name = "GaleShift", ResetOnSpawn = false, IgnoreGuiInset = true }, Players.LocalPlayer:WaitForChild("PlayerGui"))
 
 	-- In-run display
@@ -80,6 +80,20 @@ function Hud.start(levels, onPick, onSway)
 		TextXAlignment = Enum.TextXAlignment.Center,
 		TextStrokeTransparency = 0.7,
 	})
+	-- Darkened edges keep the display readable against bright signs.
+	for _, v in { { 0, 0, 1, 0.16, 90 }, { 0, 0.8, 1, 0.2, -90 }, { 0, 0, 0.12, 1, 0 }, { 0.88, 0, 0.12, 1, 180 } } do
+		local edge = make("Frame", {
+			Position = UDim2.fromScale(v[1], v[2]),
+			Size = UDim2.fromScale(v[3], v[4]),
+			BackgroundColor3 = INK,
+			BorderSizePixel = 0,
+			ZIndex = 0,
+		}, play)
+		make("UIGradient", {
+			Rotation = v[5],
+			Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.35), NumberSequenceKeypoint.new(1, 1) }),
+		}, edge)
+	end
 	local bar = make("Frame", {
 		AnchorPoint = Vector2.new(0.5, 1),
 		Position = UDim2.new(0.5, 0, 1, -26),
@@ -131,7 +145,7 @@ function Hud.start(levels, onPick, onSway)
 	menu = make("TextButton", {
 		Size = UDim2.fromScale(1, 1),
 		BackgroundColor3 = INK,
-		BackgroundTransparency = 0.25,
+		BackgroundTransparency = 0.5,
 		AutoButtonColor = false,
 		Selectable = false,
 		Text = "",
@@ -150,7 +164,7 @@ function Hud.start(levels, onPick, onSway)
 	end
 	workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(fit)
 	fit()
-	heading = label(box, "GALE SHIFT", 50, TEXT, { Size = UDim2.new(1, 0, 0, 54) })
+	heading = label(box, "GALE SHIFT", 46, TEXT, { Font = Enum.Font.Michroma, Size = UDim2.new(1, 0, 0, 54) })
 	detail = label(box, "", 18, DIM, { Position = UDim2.fromOffset(2, 58), Size = UDim2.new(1, 0, 0, 24) })
 
 	for i, level in ipairs(levels) do
@@ -158,13 +172,27 @@ function Hud.start(levels, onPick, onSway)
 			Position = UDim2.fromOffset((i - 1) * 265, 106),
 			Size = UDim2.fromOffset(250, 210),
 			BackgroundColor3 = PANEL,
+			BackgroundTransparency = 0.12,
 			Text = "",
 		}, box)
 		corner(card, 12)
+		local accent = ({ CYAN, PINK, COPPER })[(i - 1) % 3 + 1]
+		local outline = make("UIStroke", {
+			Color = accent,
+			Thickness = 1.5,
+			Transparency = 0.5,
+			ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+		}, card)
+		card.MouseEnter:Connect(function()
+			outline.Transparency = 0
+		end)
+		card.MouseLeave:Connect(function()
+			outline.Transparency = 0.5
+		end)
 		make("Frame", {
 			Position = UDim2.fromOffset(18, 20),
 			Size = UDim2.fromOffset(34, 4),
-			BackgroundColor3 = COPPER,
+			BackgroundColor3 = accent,
 			BorderSizePixel = 0,
 		}, card)
 		label(card, level.name, 24, TEXT, { Position = UDim2.fromOffset(18, 34), Size = UDim2.fromOffset(214, 28) })
@@ -181,7 +209,7 @@ function Hud.start(levels, onPick, onSway)
 			Size = UDim2.fromOffset(214, 20),
 		})
 		card.Activated:Connect(function()
-			onPick(level.id)
+			on.pick(level.id)
 		end)
 		cards[level.id] = { button = card, best = best, level = level }
 	end
@@ -194,22 +222,31 @@ function Hud.start(levels, onPick, onSway)
 		Position = UDim2.fromOffset(2, 360),
 		Size = UDim2.new(1, 0, 0, 20),
 	})
-	local sway = make("TextButton", {
-		Position = UDim2.fromOffset(0, 394),
-		Size = UDim2.fromOffset(190, 32),
-		BackgroundColor3 = PANEL,
-		Font = Enum.Font.GothamBold,
-		Text = "Camera sway: on",
-		TextColor3 = TEXT,
-		TextSize = 15,
-	}, box)
-	corner(sway, 8)
-	local on = true
-	sway.Activated:Connect(function()
-		on = not on
-		sway.Text = "Camera sway: " .. (if on then "on" else "off")
-		onSway(on)
-	end)
+	local function option(x, text)
+		local b = make("TextButton", {
+			Position = UDim2.fromOffset(x, 394),
+			Size = UDim2.fromOffset(190, 32),
+			BackgroundColor3 = PANEL,
+			Font = Enum.Font.GothamBold,
+			Text = text,
+			TextColor3 = TEXT,
+			TextSize = 15,
+		}, box)
+		corner(b, 8)
+		return b
+	end
+	local function toggle(x, name, changed)
+		local b, state = option(x, name .. ": on"), true
+		b.Activated:Connect(function()
+			state = not state
+			b.Text = name .. ": " .. (if state then "on" else "off")
+			changed(state)
+		end)
+	end
+	tierButton = option(0, "Graphics")
+	tierButton.Activated:Connect(on.graphics)
+	toggle(202, "Camera sway", on.sway)
+	toggle(404, "Lightning", on.lightning)
 
 	fade = make("Frame", {
 		Size = UDim2.fromScale(1, 1),
@@ -218,6 +255,27 @@ function Hud.start(levels, onPick, onSway)
 		BorderSizePixel = 0,
 		ZIndex = 10,
 	}, gui)
+	cover = make("TextLabel", {
+		Size = UDim2.fromScale(1, 1),
+		BackgroundColor3 = INK,
+		BorderSizePixel = 0,
+		Font = Enum.Font.Michroma,
+		Text = "",
+		TextColor3 = CYAN,
+		TextSize = 24,
+		Visible = false,
+		ZIndex = 11,
+	}, gui)
+end
+
+function Hud.setTier(name)
+	tierButton.Text = "Graphics: " .. name
+end
+
+-- Full-screen cover while a city is being built; nil takes it away.
+function Hud.loading(text)
+	cover.Visible = text ~= nil
+	cover.Text = text or ""
 end
 
 function Hud.setBests(bests)

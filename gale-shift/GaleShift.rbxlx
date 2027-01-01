@@ -2,6 +2,8 @@
   <Item class="Lighting" referent="0">
     <Properties>
       <string name="Name">Lighting</string>
+      <token name="LightingStyle">0</token>
+      <bool name="PrioritizeLightingQuality">true</bool>
       <token name="Technology">4</token>
     </Properties>
   </Item>
@@ -18,6 +20,10 @@
           <string name="Name">Levels</string>
           <string name="Source"><![CDATA[-- Course data. Everything is written in course coordinates: f = forward (-Z),
 -- x = right, y = up. `route` is the line the test bot runs to prove a course works.
+
+local function flat(v)
+	return Vector3.new(v.X, 0, v.Z)
+end
 
 local function builder(origin)
 	local L = { boxes = {}, zips = {}, checkpoints = {}, route = {}, origin = origin }
@@ -81,6 +87,60 @@ local function builder(origin)
 	-- wait: only counts once the runner is in that state.
 	function L.go(f, x, act, hold, wait)
 		table.insert(L.route, { pos = at(f, x, 0), act = act, hold = hold, wait = wait })
+	end
+
+	-- Machinery along the sides of the roofs: solid, low enough to vault, and kept
+	-- off the route and out from under anything overhead.
+	function L.furnish(seed)
+		local function rand()
+			seed = (seed * 1103515245 + 12345) % 2147483648
+			return seed / 2147483648
+		end
+		local function nearRoute(x, z)
+			for i = 1, #L.route - 1 do
+				local a, b = L.route[i].pos, L.route[i + 1].pos
+				local dx, dz = b.X - a.X, b.Z - a.Z
+				local len = dx * dx + dz * dz
+				local s = if len > 0 then math.clamp(((x - a.X) * dx + (z - a.Z) * dz) / len, 0, 1) else 0
+				if (Vector3.new(x - a.X - dx * s, 0, z - a.Z - dz * s)).Magnitude < 7.5 then
+					return true
+				end
+			end
+			return false
+		end
+		local props = {}
+		for _, b in L.boxes do
+			local p, h = b.cf.Position, b.size / 2
+			if b.kind ~= "tower" then
+				continue
+			end
+			for z = p.Z - h.Z + 11, p.Z + h.Z - 11, 12 do
+				for _, side in { -1, 1 } do
+					local size = Vector3.new(3 + rand(), 2.6 + rand() * 1.2, 4 + rand() * 2.5)
+					local at = Vector3.new(p.X + side * (h.X - size.X / 2 - 0.3), p.Y + h.Y + size.Y / 2, z)
+					local blocked = rand() > 0.62 or nearRoute(at.X, at.Z)
+					-- Fast flights out of an updraft land anywhere on the next roof.
+					for _, o in L.boxes do
+						if o.kind == "updraft" and (flat(o.cf.Position) - flat(at)).Magnitude < 75 then
+							blocked = true
+						end
+					end
+					for _, o in L.boxes do
+						local d = o.cf.Position - at
+						local reach = (o.size + size) / 2 + Vector3.new(3, 8, 3)
+						if o ~= b and math.abs(d.X) < reach.X and math.abs(d.Y) < reach.Y and math.abs(d.Z) < reach.Z then
+							blocked = true
+						end
+					end
+					if not blocked then
+						table.insert(props, { kind = "prop", cf = CFrame.new(at), size = size, solid = true })
+					end
+				end
+			end
+		end
+		for _, prop in props do
+			table.insert(L.boxes, prop)
+		end
 	end
 	return L
 end
@@ -211,7 +271,7 @@ local function stormbreak()
 	L.go(330, 0, "roll", 0.1)
 	L.checkpoint(326, 0, 0, "Climb, then catch the cable.")
 	L.go(344, 0, "jump")
-	L.deck(350, 380, -12, 12, 13)
+	L.deck(350, 380, -18, 18, 13)
 	L.go(362, 0, nil, nil, "Ground")
 	L.go(378, 0, "jump")
 	L.zip(380, 0, 22, 480, 0, -4)
@@ -241,10 +301,10 @@ local Levels = { firstLight(), crosswind(), stormbreak() }
 for i, level in Levels do
 	level.id = i
 	level.killY = -62
+	level.furnish(i * 41)
 end
 
 Levels.CheckpointRadius = 13
-Levels.StreetLevel = -76
 
 -- True when feet at `pos` are on the marker at `target`.
 function Levels.reached(pos, target)
@@ -1062,7 +1122,6 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Levels = require(ReplicatedStorage.Shared.Levels)
-local Scenery = require(script.Parent.Scenery)
 
 -- The client does its own collision, so runners touch nothing in the physics engine.
 PhysicsService:RegisterCollisionGroup("Runner")
@@ -1082,7 +1141,16 @@ local getBests = Instance.new("RemoteFunction")
 getBests.Name = "GetBests"
 getBests.Parent = remotes
 
-Scenery.build(Levels)
+-- Somewhere for characters to appear before the client takes over. Each client
+-- builds the scenery itself.
+local spawn = Instance.new("SpawnLocation")
+spawn.Anchored = true
+spawn.CanCollide = false
+spawn.Transparency = 1
+spawn.Neutral = true
+spawn.Duration = 0
+spawn.CFrame = CFrame.new(Levels[1].origin)
+spawn.Parent = workspace
 remotes.Parent = ReplicatedStorage
 
 -- Best times ------------------------------------------------------------
@@ -1190,433 +1258,22 @@ end)
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="9">
-        <Properties>
-          <string name="Name">Scenery</string>
-          <string name="Source"><![CDATA[-- Turns course data into parts and builds the neon city around them.
--- Everything is made from plain parts: no uploaded or free models, so no outside scripts.
-local Lighting = game:GetService("Lighting")
-
-local Scenery = {}
-
-local C = {
-	tower = Color3.fromRGB(30, 30, 46),
-	roof = Color3.fromRGB(74, 76, 104),
-	slab = Color3.fromRGB(70, 66, 100),
-	barrier = Color3.fromRGB(50, 54, 74),
-	guide = Color3.fromRGB(226, 110, 52), -- kept for surfaces the runner can use
-	lip = Color3.fromRGB(255, 146, 70),
-	mint = Color3.fromRGB(96, 255, 206),
-	street = Color3.fromRGB(14, 14, 26),
-}
-local CITY = {
-	Color3.fromRGB(20, 20, 34),
-	Color3.fromRGB(28, 24, 44),
-	Color3.fromRGB(18, 28, 42),
-	Color3.fromRGB(34, 26, 40),
-}
-local NEON = {
-	Color3.fromRGB(255, 48, 140),
-	Color3.fromRGB(38, 208, 255),
-	Color3.fromRGB(150, 84, 255),
-	Color3.fromRGB(64, 255, 190),
-	Color3.fromRGB(255, 72, 72),
-}
-local WINDOWS = {
-	Color3.fromRGB(150, 120, 84),
-	Color3.fromRGB(70, 116, 140),
-	Color3.fromRGB(112, 78, 140),
-}
--- Shops and brands of this city. All made up.
-local SIGNS = {
-	"MIDNIGHT NOODLE", "RAIN OR SHINE", "VANTA CLINIC", "ORRERY CREDIT", "OPEN 25 HOURS", "SKYDOCK 9",
-	"TIN MOTH BAR", "GLASS GARDEN", "SECOND SKIN", "LOW ORBIT TEA", "PIXEL & SONS", "DREAM REPAIR",
-}
-local TALL_SIGNS = { "夜市", "拉麺", "電気", "茶", "HOTEL", "BAR", "SYNTH", "ARCADE" }
-
-local function part(parent, name, cf, size, color, material)
-	local p = Instance.new("Part")
-	p.Name = name
-	p.Anchored = true
-	p.CanCollide = false
-	p.CanTouch = false
-	p.CanQuery = false
-	p.TopSurface = Enum.SurfaceType.Smooth
-	p.BottomSurface = Enum.SurfaceType.Smooth
-	p.Color = color
-	p.Material = material or Enum.Material.SmoothPlastic
-	p.Size = size
-	p.CFrame = cf
-	p.Parent = parent
-	return p
-end
-
-local function glow(parent, name, cf, size, color)
-	local p = part(parent, name, cf, size, color, Enum.Material.Neon)
-	p.CastShadow = false
-	return p
-end
-
-local function pick(rng, list)
-	return list[rng:NextInteger(1, #list)]
-end
-
--- Course pieces ---------------------------------------------------------
-
-local function tower(parent, box, rng)
-	local s, cf = box.size, box.cf
-	local top = cf * CFrame.new(0, s.Y / 2, 0)
-	part(parent, "Tower", cf * CFrame.new(0, -0.5, 0), Vector3.new(s.X, s.Y - 1, s.Z), C.tower, Enum.Material.Metal)
-	part(parent, "Roof", top * CFrame.new(0, -0.5, 0), Vector3.new(s.X, 1, s.Z), C.roof, Enum.Material.Concrete).Reflectance = 0.06
-	-- Orange lips mark the edges you jump from and land on.
-	for _, side in { -1, 1 } do
-		local lip = glow(parent, "Lip", top * CFrame.new(0, -0.25, side * (s.Z / 2 + 0.05)), Vector3.new(s.X, 0.35, 0.1), C.lip)
-		-- The same strip on top of the roof, so the edge shows from a run-up.
-		glow(parent, "Edge", top * CFrame.new(0, 0.02, side * (s.Z / 2 - 0.35)), Vector3.new(s.X, 0.1, 0.7), C.lip)
-		local light = Instance.new("PointLight")
-		light.Color = C.lip
-		light.Range = 26
-		light.Brightness = 1.2
-		light.Parent = lip
-	end
-	local trim = pick(rng, NEON)
-	for _, side in { -1, 1 } do
-		glow(parent, "Trim", top * CFrame.new(side * (s.X / 2 + 0.05), -0.7, 0), Vector3.new(0.1, 0.25, s.Z), trim)
-		for row = 1, math.min(math.floor(s.Y / 9), 6) do
-			local len = s.Z * (0.3 + rng:NextNumber() * 0.5)
-			local z = (rng:NextNumber() - 0.5) * (s.Z - len)
-			glow(
-				parent,
-				"Windows",
-				top * CFrame.new(side * (s.X / 2 + 0.05), -row * 9, z),
-				Vector3.new(0.1, 2.2, len),
-				pick(rng, WINDOWS)
-			)
-		end
-	end
-end
-
-local function updraft(parent, box)
-	local base = box.cf * CFrame.new(0, -box.size.Y / 2, 0)
-	local column = glow(parent, "Updraft", box.cf, box.size, C.mint)
-	column.Transparency = 0.93
-	local vent = part(parent, "Vent", base, Vector3.new(box.size.X, 2, box.size.Z), C.barrier, Enum.Material.DiamondPlate)
-	local wind = Instance.new("ParticleEmitter")
-	wind.Color = ColorSequence.new(C.mint)
-	wind.LightEmission = 0.8
-	wind.Transparency = NumberSequence.new({
-		NumberSequenceKeypoint.new(0, 1),
-		NumberSequenceKeypoint.new(0.2, 0.3),
-		NumberSequenceKeypoint.new(1, 1),
-	})
-	wind.Size = NumberSequence.new(0.5)
-	wind.Squash = NumberSequence.new(2)
-	wind.Speed = NumberRange.new(45, 60)
-	wind.Lifetime = NumberRange.new(box.size.Y / 55)
-	wind.Rate = 90
-	wind.EmissionDirection = Enum.NormalId.Top
-	wind.Parent = vent
-end
-
-local function guide(parent, box)
-	part(parent, "Guide", box.cf, box.size, C.guide, Enum.Material.Metal)
-	-- Bright bands so a wall reads as runnable from a distance.
-	if box.size.Z > 10 then
-		for _, side in { -1, 1 } do
-			for _, y in { -0.25, 0, 0.25 } do
-				glow(
-					parent,
-					"Band",
-					box.cf * CFrame.new(side * (box.size.X / 2 + 0.05), y * box.size.Y, 0),
-					Vector3.new(0.1, 0.3, box.size.Z),
-					C.lip
-				)
-			end
-		end
-	end
-end
-
--- City ------------------------------------------------------------------
-
--- A lit sign on the face of a building. `cf` faces outwards along its -Z.
-local function sign(parent, cf, size, text, color, vertical)
-	part(parent, "SignBack", cf * CFrame.new(0, 0, 0.3), size + Vector3.new(0.8, 0.8, 0.2), C.street)
-	local board = part(parent, "Sign", cf, size, color:Lerp(C.street, 0.82))
-	for _, side in { -1, 1 } do
-		glow(
-			parent,
-			"SignEdge",
-			cf * CFrame.new(0, side * size.Y / 2, -0.1),
-			Vector3.new(size.X, 0.5, 0.5),
-			color
-		)
-	end
-	local gui = Instance.new("SurfaceGui")
-	gui.Face = Enum.NormalId.Front
-	gui.SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud
-	gui.PixelsPerStud = 10
-	gui.LightInfluence = 0
-	gui.Brightness = 2
-	gui.MaxDistance = 700
-	local label = Instance.new("TextLabel")
-	label.Size = UDim2.fromScale(0.9, 0.86)
-	label.Position = UDim2.fromScale(0.05, 0.07)
-	label.BackgroundTransparency = 1
-	label.Font = Enum.Font.GothamBlack
-	label.TextColor3 = color:Lerp(Color3.new(1, 1, 1), 0.25)
-	label.TextScaled = true
-	if vertical then
-		local letters = {}
-		for _, code in utf8.codes(text) do
-			table.insert(letters, utf8.char(code))
-		end
-		text = table.concat(letters, "\n")
-	end
-	label.Text = text
-	label.Parent = gui
-	gui.Parent = board
-end
-
--- Slowly turning ring over a rooftop; the client spins anything named Rotor.
-local function hologram(parent, pos, radius, color, rng)
-	local rotor = Instance.new("Model")
-	rotor.Name = "Rotor"
-	rotor:SetAttribute("Speed", 0.3 + rng:NextNumber() * 0.5)
-	local core = glow(rotor, "Core", CFrame.new(pos) * CFrame.Angles(math.pi / 4, 0, math.pi / 4), Vector3.one * radius * 0.5, color)
-	core.Transparency = 0.45
-	for i = 0, 7 do
-		local seg = glow(
-			rotor,
-			"Ring",
-			CFrame.new(pos) * CFrame.Angles(0, i * math.pi / 4, 0) * CFrame.new(0, 0, radius),
-			Vector3.new(radius * 0.6, 1.2, 0.4),
-			color
-		)
-		seg.Transparency = 0.3
-	end
-	rotor.WorldPivot = CFrame.new(pos)
-	rotor.Parent = parent
-end
-
--- toRoute: -1 or 1, the X direction in which the course lies.
-local function building(parent, x, z, ground, near, toRoute, rng)
-	local w, d = 30 + rng:NextNumber() * 22, 30 + rng:NextNumber() * 22
-	local h = if near then 70 + rng:NextNumber() * 150 else 150 + rng:NextNumber() * 260
-	local color, neon = pick(rng, CITY), pick(rng, NEON)
-	local base = CFrame.new(x, ground, z)
-	part(parent, "Block", base * CFrame.new(0, h / 2, 0), Vector3.new(w, h, d), color, if near then Enum.Material.Metal else nil)
-	local topW, topH = w * (0.5 + rng:NextNumber() * 0.25), 14 + rng:NextNumber() * 40
-	part(parent, "Crown", base * CFrame.new(0, h + topH / 2, 0), Vector3.new(topW, topH, topW), color)
-
-	local face = toRoute * (w / 2 + 0.1)
-	-- Strips of lit floors on the face you can see.
-	for _ = 1, if near then 5 else 3 do
-		local len = d * (0.35 + rng:NextNumber() * 0.5)
-		glow(
-			parent,
-			"Floor",
-			base * CFrame.new(face, h * (0.12 + rng:NextNumber() * 0.8), (rng:NextNumber() - 0.5) * (d - len)),
-			Vector3.new(0.2, if near then 2 else 3.5, len),
-			pick(rng, WINDOWS)
-		)
-	end
-	-- One corner outlined in neon.
-	if rng:NextNumber() < 0.6 then
-		local corner = if rng:NextNumber() < 0.5 then -1 else 1
-		glow(parent, "Edge", base * CFrame.new(face, h / 2, corner * d / 2), Vector3.new(0.7, h, 0.7), neon)
-	end
-	if rng:NextNumber() < 0.35 then
-		glow(parent, "Halo", base * CFrame.new(0, h, 0), Vector3.new(w + 0.8, 0.8, d + 0.8), neon)
-	end
-	if near then
-		local out = CFrame.lookAt(Vector3.zero, Vector3.new(toRoute, 0, 0))
-		local roll = rng:NextNumber()
-		if roll < 0.35 then
-			local y = math.min(h - 14, 60 + rng:NextNumber() * 50)
-			sign(parent, base * CFrame.new(face + toRoute, y, 0) * out, Vector3.new(d * 0.85, 11, 0.6), pick(rng, SIGNS), neon)
-		elseif roll < 0.65 then
-			local y = math.min(h - 22, 62 + rng:NextNumber() * 40)
-			sign(parent, base * CFrame.new(face + toRoute, y, d * 0.25) * out, Vector3.new(8, 34, 0.6), pick(rng, TALL_SIGNS), neon, true)
-		elseif roll < 0.8 then
-			hologram(parent, Vector3.new(x, ground + h + topH + 16, z), 9 + rng:NextNumber() * 6, neon, rng)
-		end
-	else
-		local mast = base * CFrame.new(0, h + topH + 15, 0)
-		part(parent, "Mast", mast, Vector3.new(1.2, 30, 1.2), color)
-		glow(parent, "Beacon", mast * CFrame.new(0, 15.5, 0), Vector3.new(2, 2, 2), NEON[5])
-	end
-end
-
--- Horizontal gap between a point and the course, so nothing is built in the way.
-local function clearance(level, x, z)
-	local best, side = math.huge, 1
-	local function consider(cx, cz, hx, hz)
-		local dx, dz = math.max(math.abs(x - cx) - hx, 0), math.max(math.abs(z - cz) - hz, 0)
-		local dist = math.sqrt(dx * dx + dz * dz)
-		if dist < best then
-			best, side = dist, if cx < x then -1 else 1
-		end
-	end
-	for _, b in level.boxes do
-		consider(b.cf.Position.X, b.cf.Position.Z, b.size.X / 2, b.size.Z / 2)
-	end
-	for _, c in level.zips do
-		local mid, half = (c.a + c.b) / 2, (c.b - c.a) / 2
-		consider(mid.X, mid.Z, math.abs(half.X), math.abs(half.Z))
-	end
-	return best, side
-end
-
-local function city(parent, level, ground)
-	local rng = Random.new(level.id * 131)
-	local lo, hi = Vector3.one * math.huge, Vector3.one * -math.huge
-	for _, b in level.boxes do
-		lo, hi = lo:Min(b.cf.Position - b.size / 2), hi:Max(b.cf.Position + b.size / 2)
-	end
-	for x = lo.X - 330, hi.X + 330, 74 do
-		for z = lo.Z - 330, hi.Z + 330, 74 do
-			local px, pz = x + (rng:NextNumber() - 0.5) * 20, z + (rng:NextNumber() - 0.5) * 20
-			local gap, side = clearance(level, px, pz)
-			-- 62 leaves a canyon wide enough for the flying traffic.
-			if gap > 62 and gap < 330 then
-				building(parent, px, pz, ground, gap < 150, side, rng)
-			end
-		end
-	end
-	-- Light trails of the streets far below.
-	for i = 1, 14 do
-		local z = lo.Z + (hi.Z - lo.Z) * (i - 0.5) / 14
-		glow(
-			parent,
-			"Street",
-			CFrame.new((lo.X + hi.X) / 2, ground + 0.2, z),
-			Vector3.new(hi.X - lo.X + 500, 0.3, 1.2),
-			if i % 2 == 0 then NEON[1] else NEON[2]
-		).Transparency = 0.35
-	end
-end
-
-local function course(root, level, ground)
-	local folder = Instance.new("Folder")
-	folder.Name = level.name
-	local rng = Random.new(level.id * 97)
-	for _, box in level.boxes do
-		if box.kind == "tower" then
-			tower(folder, box, rng)
-		elseif box.kind == "updraft" then
-			updraft(folder, box)
-		elseif box.kind == "guide" then
-			guide(folder, box)
-		elseif box.kind == "barrier" then
-			part(folder, "Pipe", box.cf, box.size, C.barrier, Enum.Material.Metal)
-			glow(
-				folder,
-				"PipeEdge",
-				box.cf * CFrame.new(0, -box.size.Y / 2 + 0.2, box.size.Z / 2 + 0.05),
-				Vector3.new(box.size.X, 0.4, 0.1),
-				C.lip
-			)
-		else
-			part(folder, "Slab", box.cf, box.size, C.slab, Enum.Material.Metal)
-			for _, side in { -1, 1 } do
-				glow(
-					folder,
-					"Lip",
-					box.cf * CFrame.new(0, box.size.Y / 2 - 0.2, side * (box.size.Z / 2 + 0.05)),
-					Vector3.new(box.size.X, 0.3, 0.1),
-					C.lip
-				)
-			end
-		end
-	end
-	for _, z in level.zips do
-		local mid, len = (z.a + z.b) / 2, (z.b - z.a).Magnitude
-		glow(folder, "Cable", CFrame.lookAt(mid, z.b), Vector3.new(0.25, 0.25, len), C.lip)
-		for _, e in { z.a, z.b } do
-			part(folder, "Pylon", CFrame.new(e + Vector3.new(0, 1, 0)), Vector3.new(5, 0.6, 0.6), C.guide)
-		end
-	end
-	city(folder, level, ground)
-	folder.Parent = root
-end
-
-local function effect(class, props)
-	local e = Instance.new(class)
-	for k, v in props do
-		e[k] = v
-	end
-	e.Parent = Lighting
-end
-
-local function sky()
-	Lighting.ClockTime = 0.5
-	Lighting.Brightness = 1.6
-	Lighting.ExposureCompensation = 0.35
-	Lighting.Ambient = Color3.fromRGB(88, 76, 124)
-	Lighting.OutdoorAmbient = Color3.fromRGB(104, 92, 150)
-	Lighting.EnvironmentDiffuseScale = 0.5
-	Lighting.EnvironmentSpecularScale = 1
-	effect("Atmosphere", {
-		Density = 0.36,
-		Offset = 0,
-		Color = Color3.fromRGB(120, 70, 160),
-		Decay = Color3.fromRGB(30, 60, 120),
-		Glare = 0,
-		Haze = 2.2,
-	})
-	effect("BloomEffect", { Intensity = 0.8, Size = 26, Threshold = 1.1 })
-	effect("ColorCorrectionEffect", { Contrast = 0.12, Saturation = 0.18 })
-end
-
-function Scenery.build(levels)
-	sky()
-	local root = Instance.new("Folder")
-	root.Name = "Courses"
-	for _, level in ipairs(levels) do
-		course(root, level, level.origin.Y + levels.StreetLevel)
-		-- Parts are at most 2048 studs wide, so each course gets its own ground.
-		for z = 0, 1 do
-			part(
-				root,
-				"Ground",
-				CFrame.new(level.origin + Vector3.new(0, levels.StreetLevel - 1, 700 - z * 2000)),
-				Vector3.new(1500, 2, 2000),
-				C.street
-			).Reflectance = 0.25
-		end
-	end
-	-- Somewhere for characters to appear before the client takes over.
-	local spawn = Instance.new("SpawnLocation")
-	spawn.Anchored = true
-	spawn.CanCollide = false
-	spawn.Transparency = 1
-	spawn.Neutral = true
-	spawn.Duration = 0
-	spawn.CFrame = CFrame.new(levels[1].origin)
-	spawn.Parent = root
-	root.Parent = workspace
-end
-
-return Scenery
-]]></string>
-        </Properties>
-      </Item>
     </Item>
   </Item>
-  <Item class="StarterPlayer" referent="10">
+  <Item class="StarterPlayer" referent="9">
     <Properties>
       <string name="Name">StarterPlayer</string>
       <bool name="EnableMouseLockOption">false</bool>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="11">
+    <Item class="StarterPlayerScripts" referent="10">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="Folder" referent="12">
+      <Item class="Folder" referent="11">
         <Properties>
           <string name="Name">Client</string>
         </Properties>
-        <Item class="ModuleScript" referent="13">
+        <Item class="ModuleScript" referent="12">
           <Properties>
             <string name="Name">Audio</string>
             <string name="Source"><![CDATA[-- Sounds that ship inside the Roblox client, so nothing needs uploading.
@@ -1631,6 +1288,7 @@ local FILES = {
 	land = { "rbxasset://sounds/action_jump_land.mp3", 0.5 },
 	wind = { "rbxasset://sounds/action_falling.mp3", 0 },
 	swoosh = { "rbxasset://sounds/swoosh.wav", 0.35 },
+	thunder = { "rbxasset://sounds/action_jump_land.mp3", 0.9 },
 	ping = { "rbxasset://sounds/electronicpingshort.wav", 0.4 },
 }
 
@@ -1692,7 +1350,7 @@ return Audio
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="14">
+        <Item class="ModuleScript" referent="13">
           <Properties>
             <string name="Name">Body</string>
             <string name="Source"><![CDATA[-- Takes the Roblox character over: no Humanoid physics, just a body that is
@@ -1819,143 +1477,7 @@ return Body
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="15">
-          <Properties>
-            <string name="Name">City</string>
-            <string name="Source"><![CDATA[-- Moving parts of the city, run on each client: flying traffic, rain and holograms.
-
-local City = {}
-
-local CARS = 44
-local LENGTH = 1500 -- how far a lane runs before a car starts over
-local BODY = Color3.fromRGB(36, 36, 54)
-local GLOWS = {
-	Color3.fromRGB(38, 208, 255),
-	Color3.fromRGB(255, 48, 140),
-	Color3.fromRGB(150, 84, 255),
-}
-
-local function piece(parent, size, color, material)
-	local p = Instance.new("Part")
-	p.Anchored = true
-	p.CanCollide = false
-	p.CanQuery = false
-	p.CanTouch = false
-	p.CastShadow = false
-	p.Size = size
-	p.Color = color
-	p.Material = material
-	p.Parent = parent
-	return p
-end
-
-local cars, parts, frames = {}, {}, {}
-local rotors = {}
-local rain
-
-local OFFSETS = {
-	CFrame.new(0, 0, 0),
-	CFrame.new(0, 1.2, 0.8),
-	CFrame.new(0, 0, -5.1),
-	CFrame.new(0, 0.2, 5.1),
-	CFrame.new(0, -0.9, 0),
-}
-
--- Lanes run beside the course on both sides, and well below it.
-local function newCar(folder, rng, i)
-	local group = {
-		piece(folder, Vector3.new(4.4, 1.5, 10), BODY, Enum.Material.Metal),
-		piece(folder, Vector3.new(3.6, 1.2, 5), Color3.fromRGB(16, 18, 30), Enum.Material.Glass),
-		piece(folder, Vector3.new(3.8, 0.4, 0.3), Color3.fromRGB(235, 244, 255), Enum.Material.Neon),
-		piece(folder, Vector3.new(4, 0.4, 0.3), Color3.fromRGB(255, 40, 50), Enum.Material.Neon),
-		piece(folder, Vector3.new(3, 0.3, 8), GLOWS[rng:NextInteger(1, #GLOWS)], Enum.Material.Neon),
-	}
-	local side = if i % 2 == 0 then 1 else -1
-	local low = i % 4 < 2
-	table.insert(cars, {
-		-- Oncoming on the left, away on the right.
-		dir = side,
-		x = side * (if low then 22 + rng:NextNumber() * 20 else 28 + rng:NextNumber() * 16),
-		y = if low then -66 + rng:NextNumber() * 8 else -34 + rng:NextInteger(0, 4) * 15,
-		at = rng:NextNumber() * LENGTH,
-		speed = 50 + rng:NextNumber() * 60,
-	})
-	for _, p in group do
-		table.insert(parts, p)
-	end
-end
-
-function City.start()
-	local rng = Random.new(7)
-	local folder = Instance.new("Folder")
-	folder.Name = "Traffic"
-	for i = 1, CARS do
-		newCar(folder, rng, i)
-	end
-	folder.Parent = workspace
-
-	rain = piece(workspace, Vector3.new(90, 1, 90), BODY, Enum.Material.SmoothPlastic)
-	rain.Name = "Rain"
-	rain.Transparency = 1
-	local drops = Instance.new("ParticleEmitter")
-	drops.Color = ColorSequence.new(Color3.fromRGB(176, 200, 255))
-	drops.LightEmission = 0.3
-	drops.LightInfluence = 0
-	drops.Transparency = NumberSequence.new(0.55)
-	drops.Size = NumberSequence.new(0.35)
-	drops.Squash = NumberSequence.new(3)
-	drops.Orientation = Enum.ParticleOrientation.VelocityParallel
-	drops.EmissionDirection = Enum.NormalId.Bottom
-	drops.Speed = NumberRange.new(95, 115)
-	drops.Lifetime = NumberRange.new(0.7)
-	drops.Rate = 420
-	drops.Parent = rain
-
-	task.spawn(function()
-		local courses = workspace:WaitForChild("Courses")
-		local function add(d)
-			if d.Name == "Rotor" and d:IsA("Model") then
-				rotors[d] = d:GetAttribute("Speed") or 0.5
-			end
-		end
-		courses.DescendantAdded:Connect(add)
-		for _, d in courses:GetDescendants() do
-			add(d)
-		end
-	end)
-end
-
-function City.update(dt, eye, origin)
-	-- Keep the rain over the runner, a little ahead of where they are going.
-	rain.CFrame = CFrame.new(eye + Vector3.new(0, 38, 0))
-
-	local start = origin.Z + 250
-	for i, car in cars do
-		car.at = (car.at + car.speed * dt) % LENGTH
-		local z = if car.dir > 0 then start - car.at else start - LENGTH + car.at
-		local cf = CFrame.new(origin.X + car.x, origin.Y + car.y, z)
-		if car.dir < 0 then
-			cf *= CFrame.Angles(0, math.pi, 0)
-		end
-		for k, offset in OFFSETS do
-			frames[(i - 1) * #OFFSETS + k] = cf * offset
-		end
-	end
-	workspace:BulkMoveTo(parts, frames, Enum.BulkMoveMode.FireCFrameChanged)
-
-	for rotor, speed in rotors do
-		local pivot = rotor:GetPivot()
-		if (pivot.Position - eye).Magnitude < 450 then
-			rotor:PivotTo(pivot * CFrame.Angles(0, speed * dt, 0))
-		end
-	end
-end
-
-return City
-]]></string>
-          </Properties>
-        </Item>
-        <Item class="ModuleScript" referent="16">
+        <Item class="ModuleScript" referent="14">
           <Properties>
             <string name="Name">Controls</string>
             <string name="Source"><![CDATA[-- Keyboard, gamepad and touch input, gathered into one table per frame.
@@ -2129,29 +1651,1621 @@ return Controls
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="17">
+        <Item class="ModuleScript" referent="15">
+          <Properties>
+            <string name="Name">Graphics</string>
+            <string name="Source"><![CDATA[-- Everything you see that is not the runner. Each client builds only the course
+-- it is playing, so the city can be dense without costing other players anything.
+local Course = require(script.Course)
+local Kit = require(script.Kit)
+local Rain = require(script.Rain)
+local Skyline = require(script.Skyline)
+local Sky = require(script.Sky)
+local Traffic = require(script.Traffic)
+
+local Graphics = { tier = 3, tierNames = { "Low", "Medium", "High" }, Sky = Sky }
+
+local STREET = -76 -- street level, relative to a course's origin
+
+local current -- { level, root, detail, animators }
+local ticket = 0
+local clock = 0
+
+local function applyTier()
+	local tier = Graphics.tier
+	Rain.setTier(tier)
+	Sky.setTier(tier)
+	if current then
+		-- Fine trim is its own folder, so dropping it is instant.
+		current.detail.Parent = if tier >= 2 then current.root else nil
+		for _, light in current.lights do
+			light.Enabled = tier >= 2
+		end
+	end
+end
+
+function Graphics.start(tier)
+	Graphics.tier = tier
+	Sky.start(workspace.CurrentCamera)
+	Rain.start()
+	Traffic.start(Random.new(7))
+end
+
+function Graphics.setTier(tier)
+	Graphics.tier = tier
+	applyTier()
+end
+
+local function drop(built)
+	if built then
+		built.detail:Destroy()
+		built.root:Destroy()
+	end
+end
+
+-- Builds the city for a course. Yields; returns false if another load replaced it.
+function Graphics.load(level)
+	ticket += 1
+	local mine = ticket
+	if current and current.level == level then
+		return true
+	end
+	drop(current)
+	current = nil
+
+	local root = Instance.new("Folder")
+	root.Name = "City"
+	local ctx = {
+		rng = Random.new(level.id * 131),
+		base = Kit.folder("Base", root),
+		detail = Kit.folder("Detail", root),
+		drafts = {},
+	}
+	local animators = {}
+	function ctx.animate(fn)
+		table.insert(animators, fn)
+	end
+	Kit.stop = function()
+		return mine ~= ticket
+	end
+	local ok, err = pcall(function()
+		Course.build(ctx, level)
+		Skyline.build(ctx, level, level.origin.Y + STREET)
+		Traffic.airship(ctx, level)
+	end)
+	if mine ~= ticket then
+		drop({ root = root, detail = ctx.detail })
+		return false
+	end
+	Kit.stop = nil
+	if not ok then
+		-- Show what was built; a missing sign is better than no game.
+		warn("City build stopped early: " .. tostring(err))
+	end
+	local lights = {}
+	for _, d in root:GetDescendants() do
+		if d:IsA("Light") then
+			table.insert(lights, d)
+		end
+	end
+	Rain.setDrafts(ctx.drafts)
+	root.Parent = workspace
+	current = { level = level, root = root, detail = ctx.detail, animators = animators, lights = lights }
+	applyTier()
+	return true
+end
+
+function Graphics.update(dt, eye, look, vel, origin, world)
+	clock += dt
+	local step = math.min(dt, 0.1)
+	Rain.update(clock, step, eye, vel, world)
+	Sky.update(clock, step, eye, look)
+	Traffic.update(clock, step, eye, origin)
+	if current then
+		for _, fn in current.animators do
+			fn(clock, step, eye)
+		end
+	end
+end
+
+return Graphics
+]]></string>
+          </Properties>
+          <Item class="ModuleScript" referent="16">
+            <Properties>
+              <string name="Name">Course</string>
+              <string name="Source"><![CDATA[-- Dresses the collision boxes of a course. Anything solid here fills its box,
+-- and nothing decorative sticks up where the runner could hit it.
+local Kit = require(script.Parent.Kit)
+local Skyline = require(script.Parent.Skyline)
+
+local Course = {}
+
+local M = Enum.Material
+local C = Kit.Colors
+local ROOF = { Color3.fromRGB(62, 66, 86), M.Concrete }
+
+local function chevron(parent, cf, size, color, transparency)
+	-- Lies flat on `cf` as two bars meeting at a tip that points along -Z.
+	for _, s in { -1, 1 } do
+		Kit.glow(parent, "Chevron", cf * CFrame.new(s * size * 0.3, 0, 0) * CFrame.Angles(0, -s * 0.8, 0), Vector3.new(size * 0.86, 0.08, size * 0.2), color, transparency)
+	end
+end
+
+-- Flat puddle made of overlapping discs of dark glass.
+local function puddle(ctx, at, r)
+	local rng = ctx.rng
+	for i = 1, 3 do
+		local rr = r * Kit.between(rng, 0.5, 1)
+		local p = Kit.column(
+			ctx.detail,
+			"Puddle",
+			at * CFrame.new(Kit.between(rng, -r, r) * 0.6, 0.015 + i * 0.006, Kit.between(rng, -r, r) * 0.6),
+			rr,
+			0.03,
+			Color3.fromRGB(48, 56, 82),
+			M.Glass,
+			0.4
+		)
+		p.Reflectance = 0.3
+	end
+	-- A breath of colour, as if a sign were mirrored in the water.
+	Kit.column(ctx.detail, "Sheen", at * CFrame.new(0, 0.05, 0), r * 0.4, 0.02, Kit.pick(rng, Kit.Neon), M.Neon, 0.94)
+end
+
+local function lamp(ctx, top, x, z, side, color)
+	-- Bolted to the outside of the tower, leaning in over the edge.
+	local pole = top * CFrame.new(x + side * 0.5, 3.5, z)
+	Kit.part(ctx.base, "Pole", pole, Vector3.new(0.4, 13, 0.4), C.metal, M.Metal)
+	Kit.part(ctx.base, "Arm", pole * CFrame.new(-side * 1, 6.4, 0), Vector3.new(2.4, 0.3, 0.3), C.metal, M.Metal)
+	local head = Kit.glow(ctx.base, "LampHead", pole * CFrame.new(-side * 2, 6.2, 0), Vector3.new(1.4, 0.2, 0.7), color)
+	Kit.light(head, "SpotLight", color, 34, 5, { Face = Enum.NormalId.Bottom, Angle = 110 })
+	Kit.shaft(head, Vector3.zero, Vector3.new(0, -9.5, 0), 1, 9, color, 0.82)
+end
+
+local function roofDeck(ctx, box, index)
+	local rng, s = ctx.rng, box.size
+	local top = box.cf * CFrame.new(0, s.Y / 2, 0)
+	local foot = box.cf * CFrame.new(0, -s.Y / 2, 0)
+	local wall = { Color3.fromRGB(58, 62, 86), M.Concrete }
+	Kit.part(ctx.base, "Tower", box.cf * CFrame.new(0, -0.5, 0), s - Vector3.new(0, 1, 0), wall[1], wall[2])
+	Kit.part(ctx.base, "Roof", top * CFrame.new(0, -0.5, 0), Vector3.new(s.X, 1, s.Z), ROOF[1], ROOF[2])
+
+	-- All four walls get windows; the top two studs stay clear for the edge trim.
+	for _, side in { -1, 1 } do
+		Skyline.facade(ctx, Kit.facing((foot * CFrame.new(0, 0, side * s.Z / 2)).Position, Vector3.new(0, 0, side)), s.X, s.Y - 3, wall, side > 0, 16)
+		Skyline.facade(ctx, Kit.facing((foot * CFrame.new(side * s.X / 2, 0, 0)).Position, Vector3.new(side, 0, 0)), s.Z, s.Y - 3, wall, false, 16)
+	end
+
+	-- Orange marks the edges you jump from and land on, on top and on the face.
+	for _, side in { -1, 1 } do
+		local lip = Kit.glow(ctx.base, "Lip", top * CFrame.new(0, -0.3, side * (s.Z / 2 + 0.1)), Vector3.new(s.X, 0.5, 0.2), C.guide)
+		Kit.glow(ctx.base, "Lip", top * CFrame.new(0, 0.02, side * (s.Z / 2 - 0.3)), Vector3.new(s.X, 0.1, 0.6), C.guide)
+		Kit.light(lip, "PointLight", C.guide, 22, 1.4)
+		-- Worn hazard blocks behind the line.
+		for x = -s.X / 2 + 1.5, s.X / 2 - 1.5, 3 do
+			Kit.part(ctx.detail, "Hazard", top * CFrame.new(x, 0.012, side * (s.Z / 2 - 1.5)) * CFrame.Angles(0, 0.6, 0), Vector3.new(0.8, 0.03, 1.5), C.guideDark)
+		end
+	end
+	for _, side in { -1, 1 } do
+		Kit.glow(ctx.base, "Trim", top * CFrame.new(side * (s.X / 2 + 0.1), -0.6, 0), Vector3.new(0.2, 0.3, s.Z), Kit.Neon[index % #Kit.Neon + 1])
+		-- Cable trays and pipes hang off the sides.
+		Kit.tube(ctx.detail, "Pipe", top * CFrame.new(side * (s.X / 2 + 0.7), -2.4, 0) * CFrame.Angles(0, math.pi / 2, 0), 0.5, s.Z * 0.9, C.metal, M.CorrodedMetal)
+		Kit.tube(ctx.detail, "Pipe", top * CFrame.new(side * (s.X / 2 + 0.6), -3.6, 0) * CFrame.Angles(0, math.pi / 2, 0), 0.3, s.Z * 0.7, C.guideDark, M.Metal)
+	end
+
+	-- Roof panels: thin seams, drains and standing water.
+	for z = -s.Z / 2 + 8, s.Z / 2 - 8, 8 do
+		Kit.part(ctx.detail, "Seam", top * CFrame.new(0, 0.005, z), Vector3.new(s.X, 0.03, 0.12), C.dark)
+	end
+	for x = -s.X / 2 + 8, s.X / 2 - 8, 8 do
+		Kit.part(ctx.detail, "Seam", top * CFrame.new(x, 0.005, 0), Vector3.new(0.12, 0.03, s.Z), C.dark)
+	end
+	for _ = 1, math.floor(s.X * s.Z / 260) do
+		puddle(ctx, top * CFrame.new(Kit.between(rng, -0.4, 0.4) * s.X, 0, Kit.between(rng, -0.42, 0.42) * s.Z), Kit.between(rng, 1.5, 3.6))
+	end
+	Kit.part(ctx.detail, "Grate", top * CFrame.new(-s.X * 0.28, 0.01, s.Z * 0.1), Vector3.new(3, 0.06, 5), C.metal, M.DiamondPlate)
+
+	-- Roof number, painted large like a landing pad.
+	local pad = Kit.part(ctx.detail, "Pad", top * CFrame.new(0, 0.01, 0), Vector3.new(12, 0.04, 12), ROOF[1], ROOF[2], 1)
+	local gui = Instance.new("SurfaceGui")
+	gui.Face = Enum.NormalId.Top
+	gui.SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud
+	gui.PixelsPerStud = 20
+	gui.MaxDistance = 160
+	local number = Instance.new("TextLabel")
+	number.BackgroundTransparency = 1
+	number.Size = UDim2.fromScale(1, 1)
+	number.Font = Enum.Font.GothamBlack
+	number.TextScaled = true
+	number.TextTransparency = 0.55
+	number.TextColor3 = C.white
+	number.Text = string.format("%02d", index)
+	number.Parent = gui
+	gui.Parent = pad
+
+	local tint = if index % 2 == 0 then Color3.fromRGB(150, 206, 255) else Color3.fromRGB(255, 176, 214)
+	lamp(ctx, top, s.X / 2, s.Z * 0.28, 1, tint)
+	lamp(ctx, top, -s.X / 2, -s.Z * 0.28, -1, tint)
+end
+
+-- Rooftop machinery. It is solid, low enough to vault, and fills its box.
+local function prop(ctx, box, index)
+	local s, cf = box.size, box.cf
+	local kind = index % 3
+	if kind == 0 then
+		Kit.part(ctx.base, "Cooler", cf, s, Color3.fromRGB(96, 102, 120), M.Metal)
+		Kit.column(ctx.base, "FanWell", cf * CFrame.new(0, s.Y / 2, 0), math.min(s.X, s.Z) * 0.4, 0.1, C.dark)
+		for i = 0, 2 do
+			Kit.part(ctx.detail, "FanGuard", cf * CFrame.new(0, s.Y / 2 + 0.06, 0) * CFrame.Angles(0, i * math.pi / 3, 0), Vector3.new(0.12, 0.06, math.min(s.X, s.Z) * 0.8), C.metal, M.Metal)
+		end
+		for i = -2, 2 do
+			Kit.part(ctx.detail, "Louvre", cf * CFrame.new(0, i * s.Y * 0.15, s.Z / 2 + 0.03), Vector3.new(s.X * 0.8, 0.12, 0.06), C.dark)
+		end
+	elseif kind == 1 then
+		Kit.part(ctx.base, "Skylight", cf * CFrame.new(0, -0.2, 0), s - Vector3.new(0, 0.4, 0), C.metal, M.Metal)
+		local glow = Kit.glow(ctx.base, "Lit", cf * CFrame.new(0, s.Y / 2 - 0.2, 0), Vector3.new(s.X * 0.86, 0.4, s.Z * 0.86), Kit.Windows[1])
+		Kit.light(glow, "PointLight", Kit.Windows[1], 16, 1.2)
+		for i = -1, 1 do
+			Kit.part(ctx.detail, "Bar", cf * CFrame.new(0, s.Y / 2, i * s.Z * 0.28), Vector3.new(s.X, 0.2, 0.25), C.metal, M.Metal)
+		end
+	else
+		Kit.part(ctx.base, "Crate", cf, s, Color3.fromRGB(52, 70, 84), M.CorrodedMetal)
+		for _, side in { -1, 1 } do
+			Kit.part(ctx.detail, "Strap", cf * CFrame.new(0, 0, side * s.Z * 0.3), Vector3.new(s.X + 0.1, s.Y + 0.1, 0.3), C.dark, M.Metal)
+		end
+		Kit.glow(ctx.detail, "Status", cf * CFrame.new(0, s.Y * 0.3, s.Z / 2 + 0.03), Vector3.new(s.X * 0.4, 0.2, 0.06), Kit.Neon[2])
+	end
+end
+
+local function runWall(ctx, box)
+	local s, cf = box.size, box.cf
+	Kit.part(ctx.base, "Wall", cf, s, C.guideDark, M.Metal)
+	for _, side in { -1, 1 } do
+		local face = cf * CFrame.new(side * s.X / 2, 0, 0)
+		-- Steel panels with a gap of light between them.
+		for _, y in { -0.5, -0.17, 0.17, 0.5 } do
+			Kit.glow(ctx.base, "Band", face * CFrame.new(side * 0.06, y * (s.Y - 0.8), 0), Vector3.new(0.12, 0.35, s.Z), C.guide)
+		end
+		for z = -s.Z / 2 + 3, s.Z / 2 - 3, 6 do
+			Kit.part(ctx.detail, "Rivets", face * CFrame.new(side * 0.05, 0, z + 3), Vector3.new(0.1, s.Y, 0.18), C.dark, M.Metal)
+			-- Arrows run the way the course goes (-Z).
+			for _, half in { -1, 1 } do
+				Kit.glow(ctx.base, "Arrow", face * CFrame.new(side * 0.06, half * 0.62, z) * CFrame.Angles(-half * 0.75, 0, 0), Vector3.new(0.12, 0.3, 2), C.guide)
+			end
+		end
+	end
+	local light = Kit.part(ctx.base, "WallLight", cf, Vector3.new(0.2, 0.2, 0.2), C.dark, nil, 1)
+	Kit.light(light, "PointLight", C.guide, 26, 1.5)
+	for _, e in { -1, 1 } do
+		Kit.part(ctx.base, "Strut", cf * CFrame.new(0, -s.Y / 2 - 20, e * s.Z * 0.35), Vector3.new(1.4, 40, 1.4), C.metal, M.Metal)
+	end
+end
+
+local function rail(ctx, box)
+	local s, cf = box.size, box.cf
+	Kit.part(ctx.base, "Rail", cf, s, C.metal, M.Metal)
+	Kit.glow(ctx.base, "RailTop", cf * CFrame.new(0, s.Y / 2 - 0.12, 0), s * Vector3.new(1, 0, 1) + Vector3.new(0.04, 0.3, 0.04), C.guide)
+	for x = -s.X / 2 + 1.5, s.X / 2 - 1.5, 3 do
+		Kit.part(ctx.detail, "Stripe", cf * CFrame.new(x, -0.2, s.Z / 2 + 0.03) * CFrame.Angles(0, 0, 0.6), Vector3.new(0.7, s.Y * 0.8, 0.06), C.guideDark)
+	end
+end
+
+local function duct(ctx, box)
+	local s, cf = box.size, box.cf
+	local r = s.Z / 2
+	for _, y in { -s.Y / 2 + r, s.Y / 2 - r } do
+		Kit.tube(ctx.base, "Duct", cf * CFrame.new(0, y, 0), r, s.X, Color3.fromRGB(86, 94, 114), M.Metal)
+		for x = -s.X / 2 + 2, s.X / 2, 5 do
+			Kit.tube(ctx.detail, "Flange", cf * CFrame.new(x, y, 0), r + 0.15, 0.5, C.metal, M.CorrodedMetal)
+		end
+	end
+	Kit.part(ctx.base, "Backing", cf, Vector3.new(s.X, s.Y - 2, 1), C.dark, M.Metal)
+	-- A light line under it shows there is room to slide.
+	local line = Kit.glow(ctx.base, "Under", cf * CFrame.new(0, -s.Y / 2 + 0.1, 0), Vector3.new(s.X, 0.2, 0.6), C.guide)
+	Kit.light(line, "SurfaceLight", C.guide, 12, 3, { Face = Enum.NormalId.Bottom, Angle = 140 })
+	for _, side in { -1, 1 } do
+		Kit.part(ctx.base, "Post", cf * CFrame.new(side * (s.X / 2 + 0.6), -3, 0), Vector3.new(1.2, s.Y + 8, 2), C.metal, M.Metal)
+	end
+end
+
+local function slab(ctx, box, ramp)
+	local s, cf = box.size, box.cf
+	Kit.part(ctx.base, "Slab", cf, s, if ramp then ROOF[1] else C.metal, if ramp then ROOF[2] else M.DiamondPlate)
+	local top = cf * CFrame.new(0, s.Y / 2, 0)
+	for _, side in { -1, 1 } do
+		Kit.glow(ctx.base, "SlabEdge", top * CFrame.new(side * (s.X / 2 + 0.06), -0.2, 0), Vector3.new(0.12, 0.3, s.Z), C.guide)
+		if not ramp then
+			Kit.glow(ctx.base, "SlabEdge", top * CFrame.new(0, -0.2, side * (s.Z / 2 + 0.06)), Vector3.new(s.X, 0.3, 0.12), C.guide)
+		end
+	end
+	if ramp then
+		for z = -s.Z / 2 + 6, s.Z / 2 - 6, 8 do
+			chevron(ctx.base, top * CFrame.new(0, 0.02, z), 5, C.guide, 0.2)
+		end
+		-- Thin sheet of running water.
+		local water = Kit.part(ctx.detail, "Water", top * CFrame.new(0, 0.01, 0), Vector3.new(s.X * 0.96, 0.03, s.Z), Color3.fromRGB(40, 56, 84), M.Glass, 0.45)
+		water.Reflectance = 0.25
+	end
+end
+
+local function fan(ctx, box)
+	local s = box.size
+	local at = box.cf * CFrame.new(0, -s.Y / 2, 0)
+	local r = math.min(s.X, s.Z) / 2
+	Kit.part(ctx.base, "FanFrame", at * CFrame.new(0, -2, 0), Vector3.new(s.X, 3, s.Z), C.metal, M.DiamondPlate)
+	local rim = Kit.column(ctx.base, "FanRim", at * CFrame.new(0, -0.3, 0), r, 0.5, C.air, M.Neon)
+	Kit.column(ctx.base, "FanWell", at * CFrame.new(0, 0, 0), r - 0.5, 0.3, C.dark)
+	Kit.light(rim, "PointLight", C.air, 50, 2.5)
+	local blades = {}
+	for i = 0, 5 do
+		blades[i + 1] = Kit.part(ctx.base, "Blade", at, Vector3.new(r - 1, 0.25, 2.4), Color3.fromRGB(104, 112, 134), M.Metal)
+	end
+	local hub = Kit.column(ctx.base, "Hub", at * CFrame.new(0, 0.7, 0), 1.4, 1, C.air, M.Neon)
+	Kit.shaft(hub, Vector3.zero, Vector3.new(s.Y, 0, 0), r * 1.6, r * 1.9, C.air, 0.8)
+	ctx.animate(function(t)
+		for i, b in blades do
+			b.CFrame = at * CFrame.new(0, 0.6, 0) * CFrame.Angles(0, t * 7 + i * math.pi / 3, 0) * CFrame.new((r - 1) / 2 + 0.6, 0, 0) * CFrame.Angles(0.4, 0, 0)
+		end
+	end)
+	table.insert(ctx.drafts, box)
+end
+
+local function cable(ctx, zip)
+	local mid, len = (zip.a + zip.b) / 2, (zip.b - zip.a).Magnitude
+	Kit.glow(ctx.base, "Cable", CFrame.lookAt(mid, zip.b), Vector3.new(0.22, 0.22, len), C.guide)
+	local dir = (zip.b - zip.a).Unit
+	for _, e in { zip.a, zip.b } do
+		local gate = CFrame.lookAt(e, e + Vector3.new(dir.X, 0, dir.Z))
+		-- Frame well outside the line the runner hangs on.
+		Kit.part(ctx.base, "GateTop", gate * CFrame.new(0, 1.2, 0), Vector3.new(13, 0.8, 0.8), C.metal, M.Metal)
+		for _, s in { -1, 1 } do
+			Kit.part(ctx.base, "GateLeg", gate * CFrame.new(s * 6.5, -8, 0), Vector3.new(0.8, 19, 0.8), C.metal, M.Metal)
+			Kit.glow(ctx.detail, "GateLight", gate * CFrame.new(s * 6.5, 0, 0.45), Vector3.new(0.3, 2.4, 0.1), C.guide)
+		end
+		Kit.tube(ctx.base, "Pulley", gate * CFrame.new(0, 0.5, 0), 0.7, 0.4, C.guide, M.Neon)
+	end
+	-- Pulses of light run down the cable.
+	local pulses = {}
+	for i = 1, 5 do
+		pulses[i] = Kit.glow(ctx.detail, "Pulse", CFrame.new(zip.a), Vector3.new(0.45, 0.45, 3), C.white)
+	end
+	ctx.animate(function(t)
+		for i, p in pulses do
+			local a = (t * 0.35 + i / #pulses) % 1
+			local at = zip.a:Lerp(zip.b, a)
+			p.CFrame = CFrame.lookAt(at, at + dir)
+		end
+	end)
+end
+
+function Course.build(ctx, level)
+	local decks, props = 0, 0
+	for _, box in level.boxes do
+		if box.kind == "tower" then
+			decks += 1
+			roofDeck(ctx, box, decks)
+		elseif box.kind == "prop" then
+			props += 1
+			prop(ctx, box, props)
+		elseif box.kind == "updraft" then
+			fan(ctx, box)
+		elseif box.kind == "barrier" then
+			duct(ctx, box)
+		elseif box.kind == "guide" then
+			if box.size.Z > 10 then
+				runWall(ctx, box)
+			else
+				rail(ctx, box)
+			end
+		else
+			slab(ctx, box, box.kind == "ramp")
+		end
+	end
+	for _, zip in level.zips do
+		cable(ctx, zip)
+	end
+end
+
+return Course
+]]></string>
+            </Properties>
+          </Item>
+          <Item class="ModuleScript" referent="17">
+            <Properties>
+              <string name="Name">Kit</string>
+              <string name="Source"><![CDATA[-- Small helpers every scenery module builds with. Parts are decoration only:
+-- collision comes from the course data, never from these.
+local Kit = {}
+
+Kit.Colors = {
+	guide = Color3.fromRGB(255, 128, 44), -- only ever used on things the runner can use
+	guideDark = Color3.fromRGB(92, 44, 26),
+	air = Color3.fromRGB(96, 255, 206),
+	metal = Color3.fromRGB(58, 62, 80),
+	dark = Color3.fromRGB(20, 21, 32),
+	concrete = Color3.fromRGB(74, 78, 98),
+	glass = Color3.fromRGB(16, 24, 42),
+	white = Color3.fromRGB(226, 238, 255),
+	red = Color3.fromRGB(255, 46, 58),
+}
+Kit.Neon = {
+	Color3.fromRGB(255, 42, 138),
+	Color3.fromRGB(30, 200, 255),
+	Color3.fromRGB(146, 78, 255),
+	Color3.fromRGB(52, 255, 186),
+	Color3.fromRGB(255, 70, 90),
+}
+Kit.Windows = {
+	Color3.fromRGB(214, 158, 92),
+	Color3.fromRGB(190, 126, 66),
+	Color3.fromRGB(108, 164, 196),
+	Color3.fromRGB(72, 116, 158),
+	Color3.fromRGB(162, 96, 176),
+}
+
+-- Long builds give the frame back every few hundred parts. `stop` is set when
+-- the player has already moved on to another course.
+local made = 0
+Kit.stop = nil
+
+local function count()
+	made += 1
+	if made % 300 == 0 then
+		task.wait()
+		if Kit.stop and Kit.stop() then
+			error("build cancelled", 0)
+		end
+	end
+end
+
+local function base(class, parent, name, cf, size, color, material, transparency)
+	count()
+	local p = Instance.new(class)
+	p.Name = name
+	p.Anchored = true
+	p.CanCollide = false
+	p.CanTouch = false
+	p.CanQuery = false
+	-- Small trim costs shadow time and adds nothing to the picture.
+	p.CastShadow = material ~= Enum.Material.Neon and size.X * size.Y * size.Z > 400
+	p.Color = color
+	p.Material = material or Enum.Material.SmoothPlastic
+	p.Transparency = transparency or 0
+	p.Size = size
+	p.CFrame = cf
+	return p
+end
+
+function Kit.part(parent, name, cf, size, color, material, transparency)
+	local p = base("Part", parent, name, cf, size, color, material, transparency)
+	p.TopSurface = Enum.SurfaceType.Smooth
+	p.BottomSurface = Enum.SurfaceType.Smooth
+	p.Parent = parent
+	return p
+end
+
+function Kit.glow(parent, name, cf, size, color, transparency)
+	return Kit.part(parent, name, cf, size, color, Enum.Material.Neon, transparency)
+end
+
+-- Cylinder along the frame's X axis.
+function Kit.tube(parent, name, cf, radius, length, color, material, transparency)
+	local p = base("Part", parent, name, cf, Vector3.new(length, radius * 2, radius * 2), color, material, transparency)
+	p.Shape = Enum.PartType.Cylinder
+	p.Parent = parent
+	return p
+end
+
+-- Upright cylinder.
+function Kit.column(parent, name, cf, radius, height, color, material, transparency)
+	return Kit.tube(parent, name, cf * CFrame.Angles(0, 0, math.pi / 2), radius, height, color, material, transparency)
+end
+
+function Kit.wedge(parent, name, cf, size, color, material, transparency)
+	local p = base("WedgePart", parent, name, cf, size, color, material, transparency)
+	p.Parent = parent
+	return p
+end
+
+function Kit.light(parent, class, color, range, brightness, props)
+	local l = Instance.new(class)
+	l.Color = color
+	l.Range = range
+	l.Brightness = brightness
+	l.Shadows = false
+	for k, v in props or {} do
+		l[k] = v
+	end
+	l.Parent = parent
+	return l
+end
+
+-- Soft shaft of light between two points fixed to `part` (offsets in its space).
+function Kit.shaft(part, from, to, width0, width1, color, transparency)
+	local a, b = Instance.new("Attachment"), Instance.new("Attachment")
+	a.Position, b.Position = from, to
+	a.Parent, b.Parent = part, part
+	local beam = Instance.new("Beam")
+	beam.Attachment0, beam.Attachment1 = a, b
+	beam.Width0, beam.Width1 = width0, width1
+	beam.Color = ColorSequence.new(color)
+	beam.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, transparency),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	beam.LightEmission = 1
+	beam.LightInfluence = 0
+	beam.FaceCamera = true
+	beam.Segments = 1
+	beam.Parent = part
+	return beam
+end
+
+function Kit.pick(rng, list)
+	return list[rng:NextInteger(1, #list)]
+end
+
+function Kit.chance(rng, p)
+	return rng:NextNumber() < p
+end
+
+function Kit.between(rng, a, b)
+	return a + (b - a) * rng:NextNumber()
+end
+
+-- Frame at `pos` whose front (-Z) looks along `dir`.
+function Kit.facing(pos, dir)
+	return CFrame.lookAt(pos, pos + dir)
+end
+
+function Kit.folder(name, parent)
+	local f = Instance.new("Folder")
+	f.Name = name
+	f.Parent = parent
+	return f
+end
+
+return Kit
+]]></string>
+            </Properties>
+          </Item>
+          <Item class="ModuleScript" referent="18">
+            <Properties>
+              <string name="Name">Rain</string>
+              <string name="Source"><![CDATA[-- Rain as real streaks that fall, hit the course and splash. Made of parts on
+-- purpose: particles are thinned out or hidden by Roblox's own quality setting.
+local Kit = require(script.Parent.Kit)
+local World = require(game:GetService("ReplicatedStorage").Shared.World)
+
+local Rain = {}
+
+local DOWN = Vector3.new(0, -1, 0)
+local WIND = Vector3.new(9, -118, 5) -- studs per second
+local LEAN = CFrame.lookAt(Vector3.zero, WIND)
+local AWAY = CFrame.new(0, -900, 0)
+
+-- Near drops are fine and short; far ones are long and faint, to fill the air.
+local LAYERS = {
+	{ count = 300, reach = 34, inner = 4, above = 26, below = 14, size = Vector3.new(0.045, 0.045, 3.2), transparency = 0.45 },
+	{ count = 260, reach = 95, inner = 32, above = 60, below = 50, size = Vector3.new(0.11, 0.11, 9), transparency = 0.68 },
+}
+local SPLASHES = 90
+local SPLASH_LIFE = 0.24
+local STREAMS = 60 -- rising streaks in each updraft
+
+local drops, dropParts, dropFrames = {}, {}, {}
+local splashes, nextSplash = {}, 1
+local streams, streamParts, streamFrames = {}, {}, {}
+local folder
+local share = 1
+
+function Rain.start()
+	folder = Kit.folder("Rain", workspace)
+	for _, layer in LAYERS do
+		for i = 1, layer.count do
+			local p = Kit.glow(folder, "Drop", AWAY, layer.size, Color3.fromRGB(168, 190, 232), layer.transparency)
+			table.insert(dropParts, p)
+			table.insert(dropFrames, AWAY)
+			table.insert(drops, { layer = layer, rank = i / layer.count, pos = nil, floor = 0 })
+		end
+	end
+	for i = 1, SPLASHES do
+		splashes[i] = { part = Kit.column(folder, "Splash", AWAY, 0.1, 0.04, Color3.fromRGB(190, 210, 245), Enum.Material.Neon, 1), age = 1 }
+	end
+end
+
+function Rain.setTier(tier)
+	share = if tier >= 3 then 1 elseif tier == 2 then 0.6 else 0.3
+end
+
+-- Rising air gets the same treatment as rain, the other way up.
+function Rain.setDrafts(boxes)
+	for _, p in streamParts do
+		p:Destroy()
+	end
+	streams, streamParts, streamFrames = {}, {}, {}
+	for _, box in boxes do
+		for i = 1, STREAMS do
+			local p = Kit.glow(folder, "Stream", AWAY, Vector3.new(0.12, 5 + i % 4 * 2, 0.12), Kit.Colors.air, 0.5)
+			table.insert(streamParts, p)
+			table.insert(streams, {
+				box = box,
+				angle = math.random() * math.pi * 2,
+				r = math.sqrt(math.random()) * (math.min(box.size.X, box.size.Z) / 2 - 1),
+				y = math.random() * box.size.Y,
+				speed = 45 + math.random() * 35,
+			})
+		end
+	end
+end
+
+-- Where a drop at `pos` will stop: the first course surface below it.
+local function floorBelow(world, pos, depth)
+	local hit = World.ray(world:near(pos + DOWN * depth / 2, depth / 2 + 1), pos, DOWN, depth)
+	return hit and hit.point.Y
+end
+
+local function splash(pos)
+	local s = splashes[nextSplash]
+	nextSplash = nextSplash % SPLASHES + 1
+	s.age, s.pos = 0, pos
+end
+
+local function spawnDrop(d, eye, ahead, world, anywhere)
+	local l = d.layer
+	local x = eye.X + ahead.X + (math.random() * 2 - 1) * l.reach
+	local z = eye.Z + ahead.Z + (math.random() * 2 - 1) * l.reach
+	local height = if anywhere then math.random() * (l.above + l.below) - l.below else l.above * (0.75 + math.random() * 0.25)
+	d.pos = Vector3.new(x, eye.Y + height, z)
+	d.floor, d.hits = eye.Y - l.below, false
+	-- Drift on the way down is small, so look straight down from the landing point.
+	local y = floorBelow(world, Vector3.new(x, eye.Y + l.above, z), l.above + l.below)
+	if y then
+		d.floor, d.hits = y, true
+		if d.pos.Y < y then
+			d.pos = Vector3.new(x, eye.Y + l.above, z)
+		end
+	end
+end
+
+function Rain.update(t, dt, eye, vel, world)
+	local ahead = Vector3.new(vel.X, 0, vel.Z) * 0.3
+	for i, d in drops do
+		if d.rank > share then
+			dropFrames[i] = AWAY
+			continue
+		end
+		local l = d.layer
+		if not d.pos then
+			spawnDrop(d, eye, ahead, world, true)
+		else
+			d.pos += WIND * dt
+			local off = d.pos - eye
+			if d.pos.Y - l.size.Z / 2 <= d.floor then
+				if d.hits and l.reach < 50 then
+					splash(Vector3.new(d.pos.X, d.floor + 0.05, d.pos.Z))
+				end
+				spawnDrop(d, eye, ahead, world, false)
+			elseif math.max(math.abs(off.X), math.abs(off.Z)) > l.reach * 1.6 or off.Y > l.above * 1.5 then
+				spawnDrop(d, eye, ahead, world, true)
+			end
+		end
+		-- Drops right in front of the lens would look like white bars.
+		local dx, dz = d.pos.X - eye.X, d.pos.Z - eye.Z
+		dropFrames[i] = if dx * dx + dz * dz < l.inner * l.inner then AWAY else LEAN + d.pos
+	end
+	workspace:BulkMoveTo(dropParts, dropFrames, Enum.BulkMoveMode.FireCFrameChanged)
+
+	for _, s in splashes do
+		if s.age < SPLASH_LIFE then
+			if s.age == 0 then
+				s.part.CFrame = CFrame.new(s.pos) * CFrame.Angles(0, 0, math.pi / 2)
+			end
+			s.age += dt
+			local a = math.min(s.age / SPLASH_LIFE, 1)
+			local w = 0.15 + a * 0.9
+			s.part.Size = Vector3.new(0.04, w, w)
+			s.part.Transparency = 0.5 + a * 0.5
+		end
+	end
+
+	if #streamParts > 0 then
+		for i, s in streams do
+			s.y = (s.y + s.speed * dt) % s.box.size.Y
+			local a = s.angle + t * 0.9 + s.y * 0.03
+			streamFrames[i] = s.box.cf * CFrame.new(math.cos(a) * s.r, s.y - s.box.size.Y / 2, math.sin(a) * s.r)
+		end
+		workspace:BulkMoveTo(streamParts, streamFrames, Enum.BulkMoveMode.FireCFrameChanged)
+	end
+end
+
+return Rain
+]]></string>
+            </Properties>
+          </Item>
+          <Item class="ModuleScript" referent="19">
+            <Properties>
+              <string name="Name">Signs</string>
+              <string name="Source"><![CDATA[-- Lit signs, video screens and holograms. Every brand here is made up.
+local Kit = require(script.Parent.Kit)
+
+local Signs = {}
+
+local WIDE = {
+	{ "MIDNIGHT NOODLE", "hot bowls until sunrise" },
+	{ "RAIN OR SHINE", "umbrella rental" },
+	{ "VANTA CLINIC", "walk in. walk out new." },
+	{ "ORRERY CREDIT", "your future, in instalments" },
+	{ "SKYDOCK 9", "departures every 4 min" },
+	{ "TIN MOTH", "bar / music / trouble" },
+	{ "GLASS GARDEN", "real leaves. really." },
+	{ "LOW ORBIT TEA", "steeped at 400 km" },
+	{ "DREAM REPAIR", "no memory refused" },
+	{ "HUSH", "noise cancelling homes" },
+	{ "PAPER LANTERN", "late rooms" },
+	{ "FERN & FUSE", "parts, plants, advice" },
+}
+local TALL = { "夜市", "拉麺", "電気街", "茶館", "HOTEL", "NOODLE", "SYNTH", "ARCADE", "LOANS", "TEA", "24H" }
+local FONTS = { Enum.Font.GothamBlack, Enum.Font.Michroma, Enum.Font.SciFi, Enum.Font.Arcade }
+
+local function surface(part, face, pixels)
+	local gui = Instance.new("SurfaceGui")
+	gui.Face = face
+	gui.SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud
+	gui.PixelsPerStud = pixels
+	gui.LightInfluence = 0
+	gui.Brightness = 2.2
+	gui.MaxDistance = 650
+	gui.ClipsDescendants = true
+	return gui
+end
+
+local function frame(parent, x, y, w, h, color, transparency)
+	local f = Instance.new("Frame")
+	f.BorderSizePixel = 0
+	f.BackgroundColor3 = color
+	f.BackgroundTransparency = transparency or 0
+	f.Position = UDim2.fromScale(x, y)
+	f.Size = UDim2.fromScale(w, h)
+	f.Parent = parent
+	return f
+end
+
+local function text(parent, str, x, y, w, h, color, font)
+	local t = Instance.new("TextLabel")
+	t.BackgroundTransparency = 1
+	t.Font = font
+	t.Text = str
+	t.TextColor3 = color
+	t.TextScaled = true
+	t.Position = UDim2.fromScale(x, y)
+	t.Size = UDim2.fromScale(w, h)
+	t.Parent = parent
+	return t
+end
+
+local function pale(color)
+	return color:Lerp(Color3.new(1, 1, 1), 0.45)
+end
+
+-- Steel frame with neon tubes round a board. `cf` faces out along -Z.
+local function board(ctx, cf, w, h, color)
+	local back = color:Lerp(Kit.Colors.dark, 0.88)
+	Kit.part(ctx.base, "SignFrame", cf * CFrame.new(0, 0, 0.45), Vector3.new(w + 1.2, h + 1.2, 0.5), Kit.Colors.metal, Enum.Material.Metal)
+	local face = Kit.part(ctx.base, "Sign", cf, Vector3.new(w, h, 0.5), back)
+	for _, s in { -1, 1 } do
+		Kit.glow(ctx.base, "Tube", cf * CFrame.new(0, s * (h / 2 + 0.2), -0.25), Vector3.new(w + 0.8, 0.35, 0.35), color)
+		Kit.glow(ctx.detail, "Tube", cf * CFrame.new(s * (w / 2 + 0.2), 0, -0.25), Vector3.new(0.35, h + 0.4, 0.35), color)
+	end
+	return face
+end
+
+-- Wide shop sign with a name, a line of small print and an accent block.
+function Signs.wide(ctx, cf, w, h, color)
+	local rng, ad = ctx.rng, Kit.pick(ctx.rng, WIDE)
+	local face = board(ctx, cf, w, h, color)
+	local gui = surface(face, Enum.NormalId.Front, 12)
+	frame(gui, 0, 0, 0.05, 1, color)
+	local name = text(gui, ad[1], 0.09, 0.12, 0.86, 0.5, pale(color), Kit.pick(rng, FONTS))
+	text(gui, ad[2], 0.09, 0.68, 0.86, 0.2, color, Enum.Font.GothamMedium)
+	gui.Parent = face
+	Kit.light(face, "SurfaceLight", color, 44, 2.5, { Face = Enum.NormalId.Front, Angle = 120 })
+	-- A few have a bad tube.
+	if Kit.chance(rng, 0.25) then
+		local nextAt, on = 0, true
+		ctx.animate(function(t)
+			if t > nextAt then
+				on = not on
+				name.TextTransparency = if on then 0 else 0.75
+				nextAt = t + (if on then 0.3 + math.random() * 5 else 0.04 + math.random() * 0.12)
+			end
+		end)
+	end
+end
+
+-- Narrow sign standing out from a wall, readable from both directions.
+function Signs.blade(ctx, cf, h, color)
+	local rng = ctx.rng
+	local w = h * 0.24
+	local face = Kit.part(ctx.base, "Sign", cf, Vector3.new(w, h, 1), color:Lerp(Kit.Colors.dark, 0.86))
+	for _, s in { -1, 1 } do
+		Kit.glow(ctx.base, "Tube", cf * CFrame.new(s * (w / 2 + 0.15), 0, 0), Vector3.new(0.35, h + 0.3, 1.2), color)
+		Kit.glow(ctx.detail, "Tube", cf * CFrame.new(0, s * (h / 2 + 0.15), 0), Vector3.new(w, 0.35, 1.2), color)
+	end
+	local letters = {}
+	for _, code in utf8.codes(Kit.pick(rng, TALL)) do
+		table.insert(letters, utf8.char(code))
+	end
+	local font = Kit.pick(rng, FONTS)
+	for _, side in { Enum.NormalId.Front, Enum.NormalId.Back } do
+		local gui = surface(face, side, 12)
+		for i, letter in letters do
+			text(gui, letter, 0.1, 0.03 + (i - 1) * 0.94 / #letters, 0.8, 0.9 / #letters, pale(color), font)
+		end
+		gui.Parent = face
+	end
+	Kit.light(face, "PointLight", color, 34, 1.6)
+end
+
+-- Big screen playing an abstract advert: drifting colour, rising bars, a slogan.
+function Signs.screen(ctx, cf, w, h, color, other)
+	local rng, ad = ctx.rng, Kit.pick(ctx.rng, WIDE)
+	local face = board(ctx, cf, w, h, color)
+	local gui = surface(face, Enum.NormalId.Front, 8)
+	local sky = frame(gui, 0, 0, 1, 1, Color3.new(1, 1, 1))
+	local wash = Instance.new("UIGradient")
+	wash.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, color:Lerp(Kit.Colors.dark, 0.35)),
+		ColorSequenceKeypoint.new(0.5, Kit.Colors.dark),
+		ColorSequenceKeypoint.new(1, other:Lerp(Kit.Colors.dark, 0.35)),
+	})
+	wash.Rotation = 35
+	wash.Parent = sky
+	local disc = frame(gui, 0.56, 0.12, 0.5 * h / w, 0.5, pale(other), 0.1)
+	local round = Instance.new("UICorner")
+	round.CornerRadius = UDim.new(1, 0)
+	round.Parent = disc
+	local bars = {}
+	for i = 1, 12 do
+		bars[i] = frame(gui, (i - 1) / 12 + 0.01, 0.7, 0.065, 0.3, color:Lerp(other, i / 12), 0.15)
+	end
+	text(gui, ad[1], 0.05, 0.1, 0.55, 0.28, Color3.new(1, 1, 1), Enum.Font.GothamBlack)
+	text(gui, ad[2], 0.05, 0.4, 0.5, 0.12, pale(color), Enum.Font.GothamMedium)
+	gui.Parent = face
+	Kit.light(face, "SurfaceLight", color:Lerp(other, 0.5), 60, 3, { Face = Enum.NormalId.Front, Angle = 130 })
+
+	local phase, nextAt = rng:NextNumber() * 10, 0
+	ctx.animate(function(t)
+		if t < nextAt then
+			return
+		end
+		nextAt = t + 1 / 15
+		local a = t + phase
+		wash.Offset = Vector2.new(math.sin(a * 0.5) * 0.4, 0)
+		disc.Position = UDim2.fromScale(0.56 + math.sin(a * 0.3) * 0.08, 0.12 + math.cos(a * 0.4) * 0.05)
+		for i, bar in bars do
+			local v = 0.12 + 0.22 * math.abs(math.sin(a * 1.7 + i * 0.8) * math.sin(a * 0.6 + i * 1.9))
+			bar.Position = UDim2.fromScale((i - 1) / 12 + 0.01, 1 - v)
+			bar.Size = UDim2.fromScale(0.065, v)
+		end
+	end)
+end
+
+-- The Tin Moth's mascot: a giant moth of light beating its wings over a roof.
+function Signs.moth(ctx, cf, size, color, other)
+	local wings = {}
+	local body = Kit.glow(ctx.base, "Holo", cf, Vector3.new(0.1, 0.55, 0.1) * size, Kit.Colors.white, 0.35)
+	for _, s in { -1, 1 } do
+		Kit.glow(ctx.base, "Holo", cf * CFrame.new(s * 0.09 * size, 0.38 * size, 0) * CFrame.Angles(0, 0, -s * 0.5), Vector3.new(0.02, 0.28, 0.02) * size, color, 0.35)
+		for _, def in {
+			{ 0.34, 0.2, 0.62, 0.34, 0.5, color, 0.5 },
+			{ 0.42, 0.24, 0.3, 0.16, 0.5, Kit.Colors.white, 0.45 },
+			{ 0.25, -0.16, 0.42, 0.26, -0.5, other, 0.5 },
+			{ 0.29, -0.19, 0.2, 0.11, -0.5, Kit.Colors.white, 0.5 },
+		} do
+			local offset = CFrame.new(s * def[1] * size, def[2] * size, 0) * CFrame.Angles(0, 0, s * def[5])
+			local p = Kit.glow(ctx.base, "Holo", cf * offset, Vector3.new(def[3] * size, def[4] * size, 0.3), def[6], def[7])
+			table.insert(wings, { part = p, side = s, offset = offset })
+		end
+	end
+	Kit.shaft(body, Vector3.new(0, -size * 0.9, 0), Vector3.new(0, size * 0.5, 0), size * 0.2, size * 1.3, color, 0.55)
+	ctx.animate(function(t, _, eye)
+		if (cf.Position - eye).Magnitude > 420 then
+			return
+		end
+		local beat = 0.55 * math.sin(t * 2.6)
+		local hover = cf * CFrame.new(0, math.sin(t * 1.3) * size * 0.04, 0)
+		body.CFrame = hover
+		for _, w in wings do
+			w.part.CFrame = hover * CFrame.Angles(0, w.side * beat, 0) * w.offset
+		end
+	end)
+end
+
+-- Slowly counter-turning rings of light.
+function Signs.rings(ctx, pos, radius, color, other)
+	local rings = {}
+	for r = 1, 3 do
+		local list, rr = {}, radius * (0.5 + r * 0.25)
+		for i = 0, 9 do
+			local offset = CFrame.Angles(0, i * math.pi / 5, 0) * CFrame.new(0, 0, rr)
+			local p = Kit.glow(ctx.base, "Holo", CFrame.new(pos) * offset, Vector3.new(rr * 0.42, 0.9, 0.3), if r == 2 then other else color, 0.35)
+			table.insert(list, { part = p, offset = offset })
+		end
+		rings[r] = list
+	end
+	ctx.animate(function(t, _, eye)
+		if (pos - eye).Magnitude > 420 then
+			return
+		end
+		for r, list in rings do
+			local spin = CFrame.new(pos) * CFrame.Angles(0.25 * math.sin(t * 0.4 + r), t * (if r == 2 then -0.5 else 0.35), 0.2 * r)
+			for _, s in list do
+				s.part.CFrame = spin * s.offset
+			end
+		end
+	end)
+end
+
+return Signs
+]]></string>
+            </Properties>
+          </Item>
+          <Item class="ModuleScript" referent="20">
+            <Properties>
+              <string name="Name">Sky</string>
+              <string name="Source"><![CDATA[-- Night lighting, storm clouds, screen effects and lightning.
+local Lighting = game:GetService("Lighting")
+local Kit = require(script.Parent.Kit)
+
+local Sky = { lightning = true, onThunder = nil }
+
+local AMBIENT = Color3.fromRGB(84, 88, 128)
+local OUTDOOR = Color3.fromRGB(96, 98, 148)
+local FLASH = Color3.fromRGB(190, 200, 255)
+
+local function effect(class, parent, props)
+	local e = Instance.new(class)
+	for k, v in props do
+		e[k] = v
+	end
+	e.Parent = parent
+	return e
+end
+
+local color, depth
+local bolt = {}
+local nextStrike, flash, thunderAt = 6, 0, nil
+
+function Sky.start(camera)
+	Lighting.ClockTime = 0.4
+	Lighting.GeographicLatitude = 25
+	Lighting.Brightness = 2
+	Lighting.ExposureCompensation = 0.3
+	Lighting.Ambient = AMBIENT
+	Lighting.OutdoorAmbient = OUTDOOR
+	Lighting.ColorShift_Top = Color3.fromRGB(90, 120, 200)
+	Lighting.EnvironmentDiffuseScale = 0.4
+	Lighting.EnvironmentSpecularScale = 1
+	Lighting.GlobalShadows = true
+	effect("Sky", Lighting, { StarCount = 0, CelestialBodiesShown = false })
+	effect("Atmosphere", Lighting, {
+		Density = 0.34,
+		Offset = 0.1,
+		Color = Color3.fromRGB(112, 84, 168),
+		Decay = Color3.fromRGB(40, 64, 128),
+		Glare = 0,
+		Haze = 2,
+	})
+	effect("Clouds", workspace.Terrain, { Cover = 0.86, Density = 0.75, Color = Color3.fromRGB(104, 82, 142) })
+	effect("BloomEffect", Lighting, { Intensity = 0.75, Size = 30, Threshold = 1.05 })
+	color = effect("ColorCorrectionEffect", Lighting, { Contrast = 0.16, Saturation = 0.14, TintColor = Color3.fromRGB(240, 244, 255) })
+	depth = effect("DepthOfFieldEffect", Lighting, { FarIntensity = 0.12, NearIntensity = 0, FocusDistance = 60, InFocusRadius = 120 })
+	for i = 1, 14 do
+		bolt[i] = Kit.glow(camera, "Bolt", CFrame.new(0, -500, 0), Vector3.new(1.6, 1.6, 30), Color3.fromRGB(214, 222, 255), 1)
+	end
+end
+
+function Sky.setTier(tier)
+	depth.Enabled = tier >= 3
+	Lighting.GlobalShadows = tier >= 2
+end
+
+-- Jagged line from the clouds to the skyline, somewhere ahead of the camera.
+local function strike(eye, look)
+	local angle = (math.random() - 0.5) * 1.6
+	local dir = CFrame.Angles(0, angle, 0) * look
+	local p = eye + Vector3.new(dir.X, 0, dir.Z).Unit * (330 + math.random() * 120) + Vector3.new(0, 330, 0)
+	for _, part in bolt do
+		local q = p + Vector3.new((math.random() - 0.5) * 34, -16 - math.random() * 14, (math.random() - 0.5) * 34)
+		part.Size = Vector3.new(1.6, 1.6, (q - p).Magnitude + 1)
+		part.CFrame = CFrame.lookAt((p + q) / 2, q)
+		p = q
+	end
+end
+
+-- One soft flash that fades out. No strobing.
+function Sky.update(t, dt, eye, look)
+	if Sky.lightning and t > nextStrike then
+		nextStrike = t + 9 + math.random() * 14
+		flash = 1
+		thunderAt = t + 0.7 + math.random()
+		strike(eye, look)
+	end
+	if thunderAt and t > thunderAt then
+		thunderAt = nil
+		if Sky.onThunder then
+			Sky.onThunder()
+		end
+	end
+	if flash > 0 then
+		flash = math.max(flash - dt * 1.8, 0)
+		local a = flash * flash
+		Lighting.OutdoorAmbient = OUTDOOR:Lerp(FLASH, a * 0.7)
+		color.Brightness = a * 0.07
+		for _, part in bolt do
+			part.Transparency = 1 - a
+		end
+	end
+end
+
+return Sky
+]]></string>
+            </Properties>
+          </Item>
+          <Item class="ModuleScript" referent="21">
+            <Properties>
+              <string name="Name">Skyline</string>
+              <string name="Source"><![CDATA[-- The city around a course: detailed blocks along the route, simpler towers
+-- behind them, bridges overhead, streets below and one landmark at the end.
+local Kit = require(script.Parent.Kit)
+local Signs = require(script.Parent.Signs)
+
+local Skyline = {}
+
+local M = Enum.Material
+local WALLS = {
+	{ Color3.fromRGB(60, 64, 86), M.Concrete },
+	{ Color3.fromRGB(50, 56, 82), M.Metal },
+	{ Color3.fromRGB(76, 62, 88), M.Concrete },
+	{ Color3.fromRGB(48, 70, 88), M.Metal },
+	{ Color3.fromRGB(84, 68, 72), M.Brick },
+	{ Color3.fromRGB(62, 62, 84), M.CorrodedMetal },
+}
+
+-- One side of a building. `cf` is the middle of its foot, facing out along -Z.
+-- Lit strips are laid over dark glass in whole bays; fins then cut them into windows.
+function Skyline.facade(ctx, cf, w, h, wall, near, from)
+	local rng = ctx.rng
+	from = from or 8
+	local storey = if near then 6.5 else 11
+	local bays = math.max(math.floor(w / (if near then 4.2 else 7)), 2)
+	local bay = w * 0.94 / bays
+	local left = -w * 0.47
+	local warm = Kit.chance(rng, 0.6)
+	local density = Kit.between(rng, 0.9, 1.8)
+
+	local glass = Kit.part(ctx.base, "Glass", cf * CFrame.new(0, (h + from) / 2 - 1, -0.1), Vector3.new(w * 0.94, h - from - 2, 0.3), Kit.Colors.glass, M.Glass)
+	glass.Reflectance = 0.12
+	for y = from + storey / 2, h - storey, storey do
+		local runs = math.floor(density * (if near then 1 else 0.7) + rng:NextNumber())
+		for _ = 1, runs do
+			local first = rng:NextInteger(0, bays - 1)
+			local n = rng:NextInteger(1, math.max(math.min(bays - first, 7), 1))
+			local color = if warm and Kit.chance(rng, 0.75) then Kit.Windows[rng:NextInteger(1, 2)] else Kit.pick(rng, Kit.Windows)
+			Kit.glow(
+				ctx.base,
+				"Lit",
+				cf * CFrame.new(left + (first + n / 2) * bay, y, -0.28),
+				Vector3.new(n * bay - 0.3, storey * 0.5, 0.16),
+				color:Lerp(Kit.Colors.dark, Kit.between(rng, 0, 0.5))
+			)
+		end
+	end
+	if near then
+		for i = 0, bays do
+			local deep = if i % 3 == 0 then 1.3 else 0.7
+			Kit.part(ctx.detail, "Fin", cf * CFrame.new(left + i * bay, (h + from) / 2, -deep / 2), Vector3.new(if i % 3 == 0 then 0.9 else 0.4, h - from, deep), wall[1], wall[2])
+		end
+		for y = from, h, storey * 3 do
+			Kit.part(ctx.detail, "Ledge", cf * CFrame.new(0, y, -0.8), Vector3.new(w + 0.8, 0.7, 1.7), wall[1]:Lerp(Kit.Colors.metal, 0.4), wall[2])
+		end
+	end
+end
+
+-- Stacked living units bolted to a wall, each with its own window and clutter.
+local function pods(ctx, cf, w, h)
+	local rng = ctx.rng
+	for _ = 1, math.floor(h / 9) do
+		local pw, ph, pd = Kit.between(rng, 6, 10), Kit.between(rng, 5, 7), Kit.between(rng, 2, 4.5)
+		local at = cf * CFrame.new(Kit.between(rng, -w / 2 + pw / 2, w / 2 - pw / 2), Kit.between(rng, 20, h - 8), -pd / 2)
+		Kit.part(ctx.base, "Pod", at, Vector3.new(pw, ph, pd), Kit.pick(rng, WALLS)[1]:Lerp(Kit.Colors.metal, 0.3), M.CorrodedMetal)
+		Kit.glow(ctx.base, "Lit", at * CFrame.new(-pw * 0.15, 0.4, -pd / 2 - 0.05), Vector3.new(pw * 0.5, ph * 0.5, 0.15), Kit.pick(rng, Kit.Windows))
+		Kit.part(ctx.detail, "Cooler", at * CFrame.new(pw * 0.33, -ph * 0.2, -pd / 2 - 0.6), Vector3.new(1.8, 1.6, 1.2), Kit.Colors.metal, M.Metal)
+		Kit.part(ctx.detail, "Awning", at * CFrame.new(0, ph / 2, -pd / 2 - 0.8) * CFrame.Angles(0.3, 0, 0), Vector3.new(pw, 0.2, 2.2), Kit.pick(rng, Kit.Neon):Lerp(Kit.Colors.dark, 0.6), M.Metal)
+	end
+end
+
+local function rooftop(ctx, top, w, d, wall)
+	local rng = ctx.rng
+	for _ = 1, 3 do
+		local s = Kit.between(rng, 4, 9)
+		Kit.part(ctx.detail, "Plant", top * CFrame.new(Kit.between(rng, -w, w) * 0.32, s / 3, Kit.between(rng, -d, d) * 0.32), Vector3.new(s, s * 0.66, s * 1.2), wall[1], M.Metal)
+	end
+	for i = 1, rng:NextInteger(1, 3) do
+		local tall = Kit.between(rng, 14, 38)
+		local mast = top * CFrame.new(Kit.between(rng, -w, w) * 0.3, tall / 2, Kit.between(rng, -d, d) * 0.3)
+		Kit.part(ctx.base, "Mast", mast, Vector3.new(0.7, tall, 0.7), Kit.Colors.metal, M.Metal)
+		if i == 1 then
+			local lamp = Kit.glow(ctx.base, "Lamp", mast * CFrame.new(0, tall / 2 + 0.6, 0), Vector3.new(1.4, 1.4, 1.4), Kit.Colors.red)
+			local phase = rng:NextNumber() * 3
+			ctx.animate(function(t)
+				lamp.Transparency = if (t + phase) % 2 < 1.2 then 0 else 0.85
+			end)
+		end
+	end
+	if Kit.chance(rng, 0.35) then
+		-- Water tank on legs.
+		local r = Kit.between(rng, 3, 5)
+		local at = top * CFrame.new(-w * 0.2, 4 + r, d * 0.2)
+		Kit.column(ctx.detail, "Tank", at, r, r * 2, Kit.Colors.metal, M.CorrodedMetal)
+		Kit.part(ctx.detail, "Legs", at * CFrame.new(0, -r - 2, 0), Vector3.new(r, 4, r), Kit.Colors.dark, M.Metal)
+	end
+end
+
+-- toRoute: -1 or 1, the X direction in which the course lies.
+local function building(ctx, x, z, ground, near, toRoute)
+	local rng = ctx.rng
+	local w, d = Kit.between(rng, 32, 52), Kit.between(rng, 32, 52)
+	local h = if near then Kit.between(rng, 84, 230) else Kit.between(rng, 170, 420)
+	local wall, neon = Kit.pick(rng, WALLS), Kit.pick(rng, Kit.Neon)
+	local foot = CFrame.new(x, ground, z)
+
+	if not near and Kit.chance(rng, 0.15) then
+		-- Round tower with rings of light.
+		Kit.column(ctx.base, "Block", foot * CFrame.new(0, h / 2, 0), w / 2, h, wall[1], M.Metal)
+		for y = 30, h, Kit.between(rng, 16, 30) do
+			Kit.column(ctx.base, "Lit", foot * CFrame.new(0, y, 0), w / 2 + 0.3, 1.6, Kit.pick(rng, Kit.Windows), M.Neon)
+		end
+		Kit.column(ctx.base, "Crown", foot * CFrame.new(0, h + 1, 0), w / 2 + 1, 2, neon, M.Neon)
+		rooftop(ctx, foot * CFrame.new(0, h, 0), w, d, wall)
+		return
+	end
+
+	-- Main block, then one or two narrower ones on top.
+	local bottom = h * (if near then Kit.between(rng, 0.7, 1) else Kit.between(rng, 0.5, 0.8))
+	local y, tw, td = 0, w, d
+	local levels = { bottom }
+	if h - bottom > 16 then
+		table.insert(levels, h - bottom)
+	end
+	for i, part in levels do
+		local at = foot * CFrame.new(0, y, 0)
+		Kit.part(ctx.base, "Block", at * CFrame.new(0, part / 2, 0), Vector3.new(tw, part, td), wall[1], wall[2])
+		-- The side towards the route, and the side that faces an approaching runner.
+		local side = Kit.facing((at * CFrame.new(toRoute * tw / 2, 0, 0)).Position, Vector3.new(toRoute, 0, 0))
+		local front = Kit.facing((at * CFrame.new(0, 0, td / 2)).Position, Vector3.new(0, 0, 1))
+		Skyline.facade(ctx, side, td, part, wall, near, if i == 1 then 10 else 2)
+		Skyline.facade(ctx, front, tw, part, wall, near and Kit.chance(rng, 0.6), if i == 1 then 10 else 2)
+		if Kit.chance(rng, 0.5) then
+			Kit.glow(ctx.base, "Halo", at * CFrame.new(0, part, 0), Vector3.new(tw + 1, 0.6, td + 1), neon)
+		end
+		y += part
+		tw *= 0.68
+		td *= 0.68
+	end
+	rooftop(ctx, foot * CFrame.new(0, y, 0), tw, td, wall)
+	if Kit.chance(rng, 0.45) then
+		Kit.glow(ctx.base, "Edge", foot * CFrame.new(toRoute * (w / 2 + 0.3), bottom / 2, d / 2 + 0.3), Vector3.new(0.7, bottom, 0.7), neon)
+	end
+	if not near then
+		return
+	end
+
+	local out = Vector3.new(toRoute, 0, 0)
+	local function onFace(height, along, off)
+		return Kit.facing(Vector3.new(x + toRoute * (w / 2 + off), ground + height, z + along), out)
+	end
+	local eyeLevel = math.min(bottom - 16, Kit.between(rng, 74, 112))
+	local roll = rng:NextNumber()
+	if roll < 0.3 then
+		Signs.wide(ctx, onFace(eyeLevel, 0, 2), d * 0.86, Kit.between(rng, 9, 13), neon)
+	elseif roll < 0.5 then
+		Signs.screen(ctx, onFace(eyeLevel + 4, 0, 2), d * 0.9, d * 0.55, neon, Kit.pick(rng, Kit.Neon))
+	elseif roll < 0.72 then
+		pods(ctx, onFace(0, 0, 0), d, bottom)
+	elseif roll < 0.8 and bottom == h then
+		Signs.moth(ctx, CFrame.new(x, ground + h + 26, z), 34, neon, Kit.pick(rng, Kit.Neon))
+	elseif roll < 0.88 then
+		Signs.rings(ctx, Vector3.new(x, ground + h + 22, z), 13, neon, Kit.pick(rng, Kit.Neon))
+	end
+	-- Blade signs stick out into the canyon and face the runner.
+	if Kit.chance(rng, 0.6) then
+		local tall = Kit.between(rng, 20, 34)
+		local at = Vector3.new(x + toRoute * (w / 2 + tall * 0.12 + 1.5), ground + math.min(bottom - tall / 2 - 2, Kit.between(rng, 72, 104)), z + d * 0.4)
+		Signs.blade(ctx, Kit.facing(at, Vector3.new(0, 0, 1)), tall, Kit.pick(rng, Kit.Neon))
+	end
+end
+
+-- Lit walkway high across the canyon, held up at both ends.
+local function bridge(ctx, x, z, half, y, ground)
+	local rng = ctx.rng
+	local wall, neon = Kit.pick(rng, WALLS), Kit.pick(rng, Kit.Neon)
+	local mid = CFrame.new(x, y, z)
+	local len = half * 2
+	Kit.part(ctx.base, "Bridge", mid, Vector3.new(len, 11, 13), wall[1], M.Metal)
+	for _, s in { -1, 1 } do
+		local glass = Kit.part(ctx.base, "Glass", mid * CFrame.new(0, 1, s * 6.5), Vector3.new(len, 5, 0.3), Kit.Colors.glass, M.Glass)
+		glass.Reflectance = 0.1
+		Kit.glow(ctx.base, "Tube", mid * CFrame.new(0, -5.6, s * 6), Vector3.new(len, 0.5, 0.5), neon)
+		for i = -5, 5 do
+			if Kit.chance(rng, 0.65) then
+				Kit.glow(ctx.base, "Lit", mid * CFrame.new(i * len / 11, 1, s * 6.7), Vector3.new(len / 11 - 1.2, 3.4, 0.2), Kit.pick(rng, Kit.Windows))
+			end
+			Kit.part(ctx.detail, "Rib", mid * CFrame.new((i + 0.5) * len / 11, 0, s * 6.8), Vector3.new(0.8, 11.4, 0.9), Kit.Colors.metal, M.Metal)
+		end
+		local pier = CFrame.new(x + s * (half + 12), ground, z)
+		local h = y - ground + 40
+		Kit.part(ctx.base, "Block", pier * CFrame.new(0, h / 2, 0), Vector3.new(26, h, 30), wall[1], wall[2])
+		Skyline.facade(ctx, Kit.facing((pier * CFrame.new(0, 0, 15)).Position, Vector3.new(0, 0, 1)), 26, h, wall, true, 10)
+	end
+	Signs.wide(ctx, Kit.facing(Vector3.new(x, y - 0.5, z + 8), Vector3.new(0, 0, 1)), 34, 9, neon)
+end
+
+-- Sagging power lines between the blocks.
+local function wires(ctx, x, z, half, y)
+	local rng = ctx.rng
+	local skew, sag = Kit.between(rng, -14, 14), Kit.between(rng, 5, 11)
+	for k = 0, 1 do
+		local last
+		for i = 0, 8 do
+			local a = i / 8 * 2 - 1
+			local p = Vector3.new(x + a * half, y + k * 2 - sag * (1 - a * a), z + a * skew + k * 1.5)
+			if last then
+				Kit.part(ctx.detail, "Wire", CFrame.lookAt((p + last) / 2, p), Vector3.new(0.18, 0.18, (p - last).Magnitude), Kit.Colors.dark)
+				if k == 0 and i % 2 == 0 then
+					Kit.glow(ctx.detail, "Lantern", CFrame.new(p - Vector3.new(0, 1, 0)), Vector3.new(0.9, 1.3, 0.9), Kit.pick(rng, Kit.Windows))
+				end
+			end
+			last = p
+		end
+	end
+end
+
+-- Stepped arcology closing the view at the end of the course.
+local function landmark(ctx, x, z, ground)
+	local y, w = ground, 210
+	local neon = Kit.Neon[1]
+	for i = 1, 5 do
+		local h = 150 - i * 12
+		local at = CFrame.new(x, y, z)
+		Kit.part(ctx.base, "Block", at * CFrame.new(0, h / 2, 0), Vector3.new(w, h, w * 0.7), WALLS[2][1], M.Metal)
+		for row = 10, h - 8, 11 do
+			local n = w * Kit.between(ctx.rng, 0.35, 0.9)
+			Kit.glow(ctx.base, "Lit", at * CFrame.new(Kit.between(ctx.rng, -1, 1) * (w - n) / 2, row, w * 0.35 + 0.2), Vector3.new(n, 3.4, 0.3), Kit.pick(ctx.rng, Kit.Windows))
+		end
+		for _, s in { -1, 1 } do
+			Kit.part(ctx.base, "Buttress", at * CFrame.new(s * w * 0.3, h / 2, w * 0.36), Vector3.new(7, h, 8), Kit.Colors.metal, M.Metal)
+		end
+		Kit.glow(ctx.base, "Halo", at * CFrame.new(0, h, 0), Vector3.new(w + 4, 2, w * 0.7 + 4), if i % 2 == 0 then Kit.Neon[2] else neon)
+		y += h
+		w *= 0.74
+	end
+	-- Two searchlights sweep the clouds from the top.
+	for _, s in { -1, 1 } do
+		local head = Kit.glow(ctx.base, "Search", CFrame.new(x + s * 20, y + 4, z), Vector3.new(6, 3, 6), Kit.Colors.white)
+		Kit.shaft(head, Vector3.zero, Vector3.new(0, 420, 0), 6, 60, Kit.Colors.white, 0.6)
+		local home = head.CFrame
+		ctx.animate(function(t)
+			head.CFrame = home * CFrame.Angles(0.5 * math.sin(t * 0.21 + s), 0, s * 0.35 + 0.4 * math.sin(t * 0.17))
+		end)
+	end
+end
+
+-- Horizontal gap between a point and the course, so nothing is built in the way.
+local function clearance(level, x, z)
+	local best, side = math.huge, 1
+	local function consider(cx, cz, hx, hz)
+		local dx, dz = math.max(math.abs(x - cx) - hx, 0), math.max(math.abs(z - cz) - hz, 0)
+		local dist = math.sqrt(dx * dx + dz * dz)
+		if dist < best then
+			best, side = dist, if cx < x then -1 else 1
+		end
+	end
+	for _, b in level.boxes do
+		consider(b.cf.Position.X, b.cf.Position.Z, b.size.X / 2, b.size.Z / 2)
+	end
+	for _, c in level.zips do
+		local mid, half = (c.a + c.b) / 2, (c.b - c.a) / 2
+		consider(mid.X, mid.Z, math.abs(half.X), math.abs(half.Z))
+	end
+	return best, side
+end
+
+function Skyline.build(ctx, level, ground)
+	local rng = ctx.rng
+	local lo, hi = Vector3.one * math.huge, Vector3.one * -math.huge
+	for _, b in level.boxes do
+		lo, hi = lo:Min(b.cf.Position - b.size / 2), hi:Max(b.cf.Position + b.size / 2)
+	end
+	local cx = level.origin.X
+
+	-- Wet street far below, with a haze layer that hides where towers meet it.
+	for z = 0, 1 do
+		local street = Kit.part(ctx.base, "Street", CFrame.new(cx, ground - 1, 700 - z * 2000), Vector3.new(2000, 2, 2000), Color3.fromRGB(15, 16, 27), M.Asphalt)
+		street.CastShadow = false
+	end
+	local midZ, lenZ = (lo.Z + hi.Z) / 2, hi.Z - lo.Z + 700
+	for i, def in { { 10, 0.86, Kit.Neon[3] }, { 20, 0.92, Kit.Neon[1] }, { 30, 0.95, Kit.Neon[2] } } do
+		Kit.glow(ctx.base, "Haze", CFrame.new(cx + i, ground + def[1], midZ), Vector3.new(900, 0.2, math.min(lenZ, 2000)), def[3]:Lerp(Kit.Colors.dark, 0.6), def[2])
+	end
+
+	for x = lo.X - 330, hi.X + 330, 74 do
+		for z = lo.Z - 330, hi.Z + 330, 74 do
+			local px, pz = x + Kit.between(rng, -9, 9), z + Kit.between(rng, -9, 9)
+			local gap, side = clearance(level, px, pz)
+			-- 64 leaves a canyon wide enough for the flying traffic.
+			if gap > 64 and gap < 300 then
+				building(ctx, px, pz, ground, gap < 125, side)
+			end
+		end
+	end
+	local step = 150
+	for z = hi.Z - 110, lo.Z + 40, -step do
+		bridge(ctx, cx, z + Kit.between(rng, -25, 25), 76, level.origin.Y + Kit.between(rng, 84, 108), ground)
+	end
+	for z = hi.Z - 40, lo.Z + 20, -62 do
+		wires(ctx, cx, z, 72, level.origin.Y + Kit.between(rng, 62, 78))
+	end
+	landmark(ctx, cx, lo.Z - 470, ground)
+end
+
+return Skyline
+]]></string>
+            </Properties>
+          </Item>
+          <Item class="ModuleScript" referent="22">
+            <Properties>
+              <string name="Name">Traffic</string>
+              <string name="Source"><![CDATA[-- Flying traffic in the canyon, a few survey drones and one slow airship.
+local Kit = require(script.Parent.Kit)
+local Signs = require(script.Parent.Signs)
+
+local Traffic = {}
+
+local CARS, DRONES = 46, 5
+local LENGTH = 1500 -- how far a lane runs before a car starts over
+local M = Enum.Material
+local PAINT = {
+	Color3.fromRGB(44, 48, 66),
+	Color3.fromRGB(96, 36, 58),
+	Color3.fromRGB(34, 74, 92),
+	Color3.fromRGB(120, 124, 138),
+	Color3.fromRGB(64, 44, 92),
+}
+
+local folder
+local movers = {} -- { offsets }, one per vehicle
+local parts, frames, owner = {}, {}, {}
+local cars, drones = {}, {}
+
+local function vehicle(list)
+	local id = #movers + 1
+	movers[id] = list
+	for _, item in list do
+		table.insert(parts, item[1])
+		table.insert(frames, CFrame.identity)
+		table.insert(owner, { id = id, offset = item[2] })
+	end
+	return id
+end
+
+local function car(rng, i)
+	local paint, neon = Kit.pick(rng, PAINT), Kit.pick(rng, Kit.Neon)
+	local here = CFrame.new(0, -900, 0)
+	local van = Kit.chance(rng, 0.25)
+	local long = if van then 13 else 11
+	local list = {
+		{ Kit.part(folder, "Hull", here, Vector3.new(5, 1.3, long), paint, M.Metal), CFrame.new() },
+		{ Kit.wedge(folder, "Nose", here, Vector3.new(4.6, 1.1, 3.4), paint, M.Metal), CFrame.new(0, 0, -long / 2 - 1.6) },
+		{ Kit.wedge(folder, "Windscreen", here, Vector3.new(3.8, 1.5, 3), Kit.Colors.glass, M.Glass), CFrame.new(0, 1.35, -long * 0.2) },
+		{ Kit.part(folder, "Cabin", here, Vector3.new(3.8, 1.5, if van then 7 else 4), if van then paint else Kit.Colors.glass, if van then M.Metal else M.Glass), CFrame.new(0, 1.35, if van then 3.3 else 1.8) },
+		{ Kit.part(folder, "Engine", here, Vector3.new(1.3, 1, 4), Kit.Colors.metal, M.Metal), CFrame.new(-3, -0.3, long * 0.28) },
+		{ Kit.part(folder, "Engine", here, Vector3.new(1.3, 1, 4), Kit.Colors.metal, M.Metal), CFrame.new(3, -0.3, long * 0.28) },
+		{ Kit.glow(folder, "Under", here, Vector3.new(3.4, 0.2, long * 0.8), neon), CFrame.new(0, -0.75, 0) },
+		{ Kit.glow(folder, "Heads", here, Vector3.new(4.2, 0.3, 0.3), Kit.Colors.white), CFrame.new(0, -0.35, -long / 2 - 3.2) },
+		{ Kit.glow(folder, "Tail", here, Vector3.new(5.1, 0.35, 0.3), Kit.Colors.red), CFrame.new(0, 0.2, long / 2 + 0.1) },
+		{ Kit.glow(folder, "Trail", here, Vector3.new(0.5, 0.25, 16), Kit.Colors.red, 0.75), CFrame.new(-2, 0.2, long / 2 + 8) },
+		{ Kit.glow(folder, "Trail", here, Vector3.new(0.5, 0.25, 16), Kit.Colors.red, 0.75), CFrame.new(2, 0.2, long / 2 + 8) },
+	}
+	Kit.shaft(list[8][1], Vector3.zero, Vector3.new(0, -2, -38), 3, 13, Kit.Colors.white, 0.72)
+	local side = if i % 2 == 0 then 1 else -1
+	local low = i % 5 < 2
+	table.insert(cars, {
+		id = vehicle(list),
+		-- Oncoming on the left, away on the right, clear of the roofs and walls.
+		dir = side,
+		x = side * (if low then Kit.between(rng, 24, 40) else Kit.between(rng, 29, 44)),
+		y = if low then Kit.between(rng, -64, -52) else -34 + rng:NextInteger(0, 5) * 15,
+		at = rng:NextNumber() * LENGTH,
+		speed = Kit.between(rng, 50, 115),
+		phase = rng:NextNumber() * 6,
+	})
+end
+
+local function drone(rng, i)
+	local here = CFrame.new(0, -900, 0)
+	local list = {
+		{ Kit.part(folder, "Drone", here, Vector3.new(2, 0.8, 2), Kit.Colors.metal, M.Metal), CFrame.new() },
+		{ Kit.glow(folder, "Eye", here, Vector3.new(0.7, 0.4, 0.2), Kit.Neon[2]), CFrame.new(0, -0.1, -1.05) },
+	}
+	for _, x in { -1, 1 } do
+		for _, z in { -1, 1 } do
+			table.insert(list, { Kit.tube(folder, "Rotor", here, 0.8, 0.12, Kit.Colors.dark, M.Metal), CFrame.new(x * 1.6, 0.3, z * 1.6) * CFrame.Angles(0, 0, math.pi / 2) })
+		end
+	end
+	Kit.shaft(list[1][1], Vector3.zero, Vector3.new(0, -26, -8), 0.6, 9, Kit.Neon[2], 0.7)
+	table.insert(drones, { id = vehicle(list), side = if i % 2 == 0 then 1 else -1, phase = rng:NextNumber() * 20 })
+end
+
+function Traffic.start(rng)
+	folder = Kit.folder("Traffic", workspace)
+	for i = 1, CARS do
+		car(rng, i)
+	end
+	for i = 1, DRONES do
+		drone(rng, i)
+	end
+end
+
+-- The airship belongs to a course, so its screens are built and removed with it.
+function Traffic.airship(ctx, level)
+	local o = level.origin
+	local hull = CFrame.new(o + Vector3.new(-40, 190, -260))
+	local steel = Color3.fromRGB(70, 76, 98)
+	local pieces = {}
+	local function add(p)
+		table.insert(pieces, { part = p, offset = hull:ToObjectSpace(p.CFrame) })
+	end
+	local long = CFrame.Angles(0, math.pi / 2, 0)
+	for _, def in { { 15, 70, 0 }, { 12.5, 92, 0 }, { 8.5, 110, 0 } } do
+		add(Kit.tube(ctx.base, "Hull", hull * long, def[1], def[2], steel, M.Metal))
+	end
+	add(Kit.part(ctx.base, "Gondola", hull * CFrame.new(0, -17, -8), Vector3.new(8, 5, 26), Kit.Colors.metal, M.Metal))
+	add(Kit.glow(ctx.base, "Lit", hull * CFrame.new(0, -17, -8), Vector3.new(8.2, 1.6, 22), Kit.Windows[1]))
+	for _, s in { -1, 1 } do
+		add(Kit.part(ctx.base, "Fin", hull * CFrame.new(s * 13, 0, 48), Vector3.new(16, 1, 14), steel, M.Metal))
+		add(Kit.part(ctx.base, "Fin", hull * CFrame.new(0, s * 13, 48), Vector3.new(1, 16, 14), steel, M.Metal))
+		add(Kit.glow(ctx.base, "Strip", hull * CFrame.new(s * 15.2, 0, 0), Vector3.new(0.4, 0.8, 68), Kit.Neon[1]))
+		local first = #ctx.base:GetChildren()
+		local firstDetail = #ctx.detail:GetChildren()
+		Signs.screen(ctx, Kit.facing((hull * CFrame.new(s * 16.5, 3, 0)).Position, Vector3.new(s, 0, 0)), 50, 17, Kit.Neon[2], Kit.Neon[1])
+		for k, list in { ctx.base:GetChildren(), ctx.detail:GetChildren() } do
+			for i = (if k == 1 then first else firstDetail) + 1, #list do
+				if list[i]:IsA("BasePart") then
+					add(list[i])
+				end
+			end
+		end
+	end
+	ctx.animate(function(t)
+		local a = t * 0.03
+		local at = CFrame.new(o + Vector3.new(math.sin(a) * 60, 185 + math.sin(t * 0.2) * 4, -260 - math.cos(a) * 220)) * CFrame.Angles(0, -a + math.pi / 2, 0)
+		for _, p in pieces do
+			p.part.CFrame = at * p.offset
+		end
+	end)
+end
+
+function Traffic.update(t, dt, eye, origin)
+	local poses = {}
+	local start = origin.Z + 250
+	for _, c in cars do
+		c.at = (c.at + c.speed * dt) % LENGTH
+		local z = if c.dir > 0 then start - c.at else start - LENGTH + c.at
+		local sway = math.sin(t * 0.8 + c.phase)
+		local cf = CFrame.new(origin.X + c.x + sway * 0.8, origin.Y + c.y + math.sin(t * 1.1 + c.phase) * 0.6, z)
+		poses[c.id] = cf * CFrame.Angles(0, if c.dir < 0 then math.pi else 0, 0) * CFrame.Angles(0, 0, -sway * 0.05)
+	end
+	for i, d in drones do
+		-- They keep pace with the runner, off to the side and above.
+		local a = t * 0.25 + d.phase
+		local at = Vector3.new(
+			origin.X + d.side * (24 + 5 * math.sin(a * 1.7)),
+			origin.Y + 32 + 7 * math.sin(a * 1.3 + i),
+			eye.Z - 50 - i * 18 + 22 * math.sin(a)
+		)
+		poses[d.id] = CFrame.new(at) * CFrame.Angles(0, math.sin(a) * 1.2, math.sin(t * 2 + i) * 0.06)
+	end
+	for i, o in owner do
+		frames[i] = poses[o.id] * o.offset
+	end
+	workspace:BulkMoveTo(parts, frames, Enum.BulkMoveMode.FireCFrameChanged)
+end
+
+return Traffic
+]]></string>
+            </Properties>
+          </Item>
+        </Item>
+        <Item class="ModuleScript" referent="23">
           <Properties>
             <string name="Name">Hands</string>
-            <string name="Source"><![CDATA[-- Gloved hands in front of the camera, posed from what the runner is doing.
+            <string name="Source"><![CDATA[-- The runner's arms in front of the camera: jacket sleeves, armoured gloves with
+-- jointed fingers, and a wrist strip that shows stamina.
 local Hands = {}
 Hands.__index = Hands
 
-local SLEEVE = Color3.fromRGB(34, 34, 52)
-local GLOVE = Color3.fromRGB(64, 64, 84)
-local BAND = Color3.fromRGB(38, 208, 255)
+local JACKET = Color3.fromRGB(38, 42, 60)
+local PANEL = Color3.fromRGB(74, 80, 102)
+local GLOVE = Color3.fromRGB(26, 27, 36)
+local PLATE = Color3.fromRGB(112, 118, 138)
+local FRESH = Color3.fromRGB(38, 208, 255)
+local SPENT = Color3.fromRGB(255, 48, 140)
 
-local function piece(parent, size, color)
+local M = Enum.Material
+
+local function piece(parent, size, color, material, shape)
 	local p = Instance.new("Part")
 	p.Anchored = true
 	p.CanCollide = false
 	p.CanTouch = false
 	p.CanQuery = false
 	p.CastShadow = false
-	p.Material = Enum.Material.Fabric
+	p.Material = material
+	p.Shape = shape or Enum.PartType.Block
 	p.Size = size
 	p.Color = color
 	p.Parent = parent
 	return p
+end
+
+-- Everything is measured from the wrist, with the fingers along -Z and palm down.
+local function buildArm(model, side)
+	local cylinder = Enum.PartType.Cylinder
+	local along = CFrame.Angles(0, math.pi / 2, 0)
+	local arm = { side = side, offset = CFrame.new(side, -3, -1), curl = 0.5, fixed = {}, fingers = {} }
+	local function fix(part, cf)
+		table.insert(arm.fixed, { part = part, cf = cf })
+		return part
+	end
+	-- Sleeve, widening towards the elbow
+	fix(piece(model, Vector3.new(0.62, 0.36, 0.36), JACKET, M.Fabric, cylinder), CFrame.new(0, 0, 0.5) * along)
+	fix(piece(model, Vector3.new(0.7, 0.43, 0.43), JACKET, M.Fabric, cylinder), CFrame.new(0, -0.01, 1.05) * along)
+	fix(piece(model, Vector3.new(0.9, 0.5, 0.5), JACKET, M.Fabric, cylinder), CFrame.new(0, -0.02, 1.75) * along)
+	fix(piece(model, Vector3.new(0.1, 0.42, 0.42), PANEL, M.Metal, cylinder), CFrame.new(0, 0, 0.2) * along)
+	fix(piece(model, Vector3.new(0.24, 0.06, 0.8), PANEL, M.Metal), CFrame.new(0, 0.2, 0.85))
+	fix(piece(model, Vector3.new(0.05, 0.03, 0.7), FRESH, M.Neon), CFrame.new(side * 0.16, 0.19, 0.85))
+	-- Wrist display
+	fix(piece(model, Vector3.new(0.3, 0.07, 0.34), GLOVE, M.Metal), CFrame.new(0, 0.2, 0.3))
+	arm.strip = piece(model, Vector3.new(0.22, 0.02, 0.26), FRESH, M.Neon)
+	-- Glove
+	fix(piece(model, Vector3.new(0.36, 0.17, 0.36), GLOVE, M.Leather), CFrame.new(0, 0, -0.16))
+	fix(piece(model, Vector3.new(0.3, 0.05, 0.2), PLATE, M.Metal), CFrame.new(0, 0.1, -0.12))
+	fix(piece(model, Vector3.new(0.34, 0.08, 0.08), PLATE, M.Metal), CFrame.new(0, 0.07, -0.32))
+	for i = 0, 3 do
+		local long = if i == 1 or i == 2 then 0.2 else 0.17
+		table.insert(arm.fingers, {
+			base = CFrame.new(-0.135 + i * 0.09, 0.01, -0.34),
+			lengths = { long, long * 0.8 },
+			bend = 1,
+			parts = {
+				piece(model, Vector3.new(0.078, 0.09, long), GLOVE, M.Leather),
+				piece(model, Vector3.new(0.072, 0.08, long * 0.8), GLOVE, M.Leather),
+			},
+		})
+	end
+	table.insert(arm.fingers, {
+		base = CFrame.new(-side * 0.2, -0.02, -0.1) * CFrame.Angles(0, side * 0.7, 0),
+		lengths = { 0.18, 0.14 },
+		bend = 0.5,
+		parts = {
+			piece(model, Vector3.new(0.09, 0.1, 0.18), GLOVE, M.Leather),
+			piece(model, Vector3.new(0.08, 0.09, 0.14), GLOVE, M.Leather),
+		},
+	})
+	return arm
 end
 
 function Hands.new()
@@ -2159,59 +3273,69 @@ function Hands.new()
 	model.Name = "Hands"
 	local self = setmetatable({ model = model, arms = {}, phase = 0 }, Hands)
 	for _, side in { -1, 1 } do
-		local band = piece(model, Vector3.new(0.46, 0.46, 0.12), BAND)
-		band.Material = Enum.Material.Neon
-		table.insert(self.arms, {
-			side = side,
-			sleeve = piece(model, Vector3.new(0.42, 0.42, 1.5), SLEEVE),
-			band = band,
-			glove = piece(model, Vector3.new(0.4, 0.3, 0.55), GLOVE),
-			offset = CFrame.new(side, -3, -1),
-		})
+		table.insert(self.arms, buildArm(model, side))
 	end
 	model.Parent = workspace.CurrentCamera
 	return self
 end
 
--- Where the wrist is relative to the camera. side: -1 left, 1 right.
+-- Where the wrist is relative to the camera, and how far the fingers are curled
+-- (0 flat, 1 fist). side: -1 left, 1 right.
 local function pose(motor, side, phase)
 	local state, t = motor.state, motor.stateTime
 	local swing = math.sin(phase + (if side > 0 then math.pi else 0))
 	if state == "Ground" then
-		local a = math.clamp(motor:speed() / 40, 0, 1)
-		return CFrame.new(side * (0.95 - 0.2 * a), -1.35 + 0.35 * a * math.max(swing, 0), -1.3 - 0.55 * a * swing)
-			* CFrame.Angles(0.3 + 0.5 * a * math.max(swing, 0), side * 0.25, 0)
+		local a = math.clamp(motor:speed() / 42, 0, 1)
+		return CFrame.new(side * (0.95 - 0.25 * a), -1.2 + 0.4 * a * math.max(swing, 0), -1.25 - 0.55 * a * swing)
+			* CFrame.Angles(0.35 + 0.6 * a * math.max(swing, 0), side * 0.3, -side * 0.5 * a),
+			0.35 + 0.5 * a
 	elseif state == "Slide" then
-		return CFrame.new(side * 1.25, if side > 0 then -0.9 else -1.3, -1.2) * CFrame.Angles(0.2, -side * 0.4, side * 0.3)
+		return CFrame.new(side * 1.2, if side > 0 then -0.75 else -1.15, -1.25) * CFrame.Angles(0.25, -side * 0.45, side * 0.35), 0.15
 	elseif state == "WallRun" then
 		if side == motor.wallSide then
-			return CFrame.new(side * 1.25, -0.25 + 0.1 * swing, -1.5) * CFrame.Angles(0.7, -side * 0.7, 0)
+			return CFrame.new(side * 1.2, -0.15 + 0.1 * swing, -1.45) * CFrame.Angles(0.9, -side * 0.7, side * 0.3), 0
 		end
-		return CFrame.new(side * 1.05, -1.1 + 0.2 * swing, -1.3 - 0.3 * swing) * CFrame.Angles(0.4, side * 0.2, 0)
+		return CFrame.new(side * 1, -1 + 0.2 * swing, -1.25 - 0.3 * swing) * CFrame.Angles(0.45, side * 0.25, 0), 0.6
 	elseif state == "Climb" then
 		local reach = math.sin(t * 14 + (if side > 0 then math.pi else 0))
-		return CFrame.new(side * 0.65, 0.1 + 0.45 * reach, -1.35) * CFrame.Angles(1.1, 0, 0)
+		return CFrame.new(side * 0.6, 0.05 + 0.45 * reach, -1.35) * CFrame.Angles(1.2, 0, 0), 0.25
 	elseif state == "Mantle" then
 		local a = math.clamp(t / motor.mantle.time, 0, 1)
-		return CFrame.new(side * 0.7, 0.2 - 1.5 * a, -1.5) * CFrame.Angles(0.5 - 0.6 * a, side * 0.15, 0)
+		return CFrame.new(side * 0.65, 0.15 - 1.4 * a, -1.4) * CFrame.Angles(0.4 - 0.5 * a, side * 0.2, 0), 0.3
 	elseif state == "Zip" then
-		return CFrame.new(side * 0.28, 1, -0.95) * CFrame.Angles(1.3, 0, 0)
+		return CFrame.new(side * 0.26, 0.95, -0.95) * CFrame.Angles(1.35, 0, 0), 1
 	end
 	-- Air: arms spread, and windmill a little in a long fall.
 	local fall = math.clamp(-motor.vel.Y / 70, 0, 1)
 	local flail = math.sin(motor.time * 11 + side) * fall
-	return CFrame.new(side * (1.05 + 0.25 * fall), -1 + 0.4 * flail, -1.4) * CFrame.Angles(0.4 + 0.3 * flail, -side * 0.2, 0)
+	return CFrame.new(side * (1 + 0.25 * fall), -0.9 + 0.4 * flail, -1.35) * CFrame.Angles(0.45 + 0.3 * flail, -side * 0.15, side * 0.2), 0.1
 end
 
 function Hands:update(dt, camera, motor)
 	self.phase += dt * math.clamp(motor:speed() * 0.34, 0, 14)
 	local k = 1 - math.exp(-16 * dt)
+	local glow = if motor.exhausted then SPENT else FRESH
 	for _, arm in self.arms do
-		arm.offset = arm.offset:Lerp(pose(motor, arm.side, self.phase), k)
+		local target, curl = pose(motor, arm.side, self.phase)
+		arm.offset = arm.offset:Lerp(target, k)
+		arm.curl += (curl - arm.curl) * k
 		local wrist = camera * arm.offset
-		arm.glove.CFrame = wrist * CFrame.new(0, 0, -0.25)
-		arm.band.CFrame = wrist * CFrame.new(0, 0, 0.08)
-		arm.sleeve.CFrame = wrist * CFrame.new(0, 0, 0.85)
+		for _, f in arm.fixed do
+			f.part.CFrame = wrist * f.cf
+		end
+		-- The strip empties towards the elbow as stamina runs out.
+		local full = math.max(motor.stamina, 0.04)
+		arm.strip.Size = Vector3.new(0.22, 0.02, 0.26 * full)
+		arm.strip.CFrame = wrist * CFrame.new(0, 0.245, 0.43 - 0.13 * full)
+		arm.strip.Color = glow
+		for _, finger in arm.fingers do
+			local joint = wrist * finger.base
+			for i, part in finger.parts do
+				joint *= CFrame.Angles(-(0.12 + arm.curl * 1.35) * finger.bend, 0, 0)
+				part.CFrame = joint * CFrame.new(0, 0, -finger.lengths[i] / 2)
+				joint *= CFrame.new(0, 0, -finger.lengths[i])
+			end
+		end
 	end
 end
 
@@ -2223,7 +3347,7 @@ return Hands
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="18">
+        <Item class="ModuleScript" referent="24">
           <Properties>
             <string name="Name">Hud</string>
             <string name="Source"><![CDATA[-- Course menu, in-run display and results.
@@ -2285,11 +3409,11 @@ function Hud.medal(level, t)
 	return if t <= m.gold then "gold" elseif t <= m.silver then "silver" elseif t <= m.bronze then "bronze" else nil
 end
 
-local gui, menu, play, heading, detail, timer, speedFill, staminaFill, progress, hint, dot, fade
+local gui, menu, play, heading, detail, timer, speedFill, staminaFill, progress, hint, dot, fade, cover, tierButton
 local cards = {}
 local hintToken = 0
 
-function Hud.start(levels, onPick, onSway)
+function Hud.start(levels, on)
 	gui = make("ScreenGui", { Name = "GaleShift", ResetOnSpawn = false, IgnoreGuiInset = true }, Players.LocalPlayer:WaitForChild("PlayerGui"))
 
 	-- In-run display
@@ -2308,6 +3432,20 @@ function Hud.start(levels, onPick, onSway)
 		TextXAlignment = Enum.TextXAlignment.Center,
 		TextStrokeTransparency = 0.7,
 	})
+	-- Darkened edges keep the display readable against bright signs.
+	for _, v in { { 0, 0, 1, 0.16, 90 }, { 0, 0.8, 1, 0.2, -90 }, { 0, 0, 0.12, 1, 0 }, { 0.88, 0, 0.12, 1, 180 } } do
+		local edge = make("Frame", {
+			Position = UDim2.fromScale(v[1], v[2]),
+			Size = UDim2.fromScale(v[3], v[4]),
+			BackgroundColor3 = INK,
+			BorderSizePixel = 0,
+			ZIndex = 0,
+		}, play)
+		make("UIGradient", {
+			Rotation = v[5],
+			Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.35), NumberSequenceKeypoint.new(1, 1) }),
+		}, edge)
+	end
 	local bar = make("Frame", {
 		AnchorPoint = Vector2.new(0.5, 1),
 		Position = UDim2.new(0.5, 0, 1, -26),
@@ -2359,7 +3497,7 @@ function Hud.start(levels, onPick, onSway)
 	menu = make("TextButton", {
 		Size = UDim2.fromScale(1, 1),
 		BackgroundColor3 = INK,
-		BackgroundTransparency = 0.25,
+		BackgroundTransparency = 0.5,
 		AutoButtonColor = false,
 		Selectable = false,
 		Text = "",
@@ -2378,7 +3516,7 @@ function Hud.start(levels, onPick, onSway)
 	end
 	workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(fit)
 	fit()
-	heading = label(box, "GALE SHIFT", 50, TEXT, { Size = UDim2.new(1, 0, 0, 54) })
+	heading = label(box, "GALE SHIFT", 46, TEXT, { Font = Enum.Font.Michroma, Size = UDim2.new(1, 0, 0, 54) })
 	detail = label(box, "", 18, DIM, { Position = UDim2.fromOffset(2, 58), Size = UDim2.new(1, 0, 0, 24) })
 
 	for i, level in ipairs(levels) do
@@ -2386,13 +3524,27 @@ function Hud.start(levels, onPick, onSway)
 			Position = UDim2.fromOffset((i - 1) * 265, 106),
 			Size = UDim2.fromOffset(250, 210),
 			BackgroundColor3 = PANEL,
+			BackgroundTransparency = 0.12,
 			Text = "",
 		}, box)
 		corner(card, 12)
+		local accent = ({ CYAN, PINK, COPPER })[(i - 1) % 3 + 1]
+		local outline = make("UIStroke", {
+			Color = accent,
+			Thickness = 1.5,
+			Transparency = 0.5,
+			ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+		}, card)
+		card.MouseEnter:Connect(function()
+			outline.Transparency = 0
+		end)
+		card.MouseLeave:Connect(function()
+			outline.Transparency = 0.5
+		end)
 		make("Frame", {
 			Position = UDim2.fromOffset(18, 20),
 			Size = UDim2.fromOffset(34, 4),
-			BackgroundColor3 = COPPER,
+			BackgroundColor3 = accent,
 			BorderSizePixel = 0,
 		}, card)
 		label(card, level.name, 24, TEXT, { Position = UDim2.fromOffset(18, 34), Size = UDim2.fromOffset(214, 28) })
@@ -2409,7 +3561,7 @@ function Hud.start(levels, onPick, onSway)
 			Size = UDim2.fromOffset(214, 20),
 		})
 		card.Activated:Connect(function()
-			onPick(level.id)
+			on.pick(level.id)
 		end)
 		cards[level.id] = { button = card, best = best, level = level }
 	end
@@ -2422,22 +3574,31 @@ function Hud.start(levels, onPick, onSway)
 		Position = UDim2.fromOffset(2, 360),
 		Size = UDim2.new(1, 0, 0, 20),
 	})
-	local sway = make("TextButton", {
-		Position = UDim2.fromOffset(0, 394),
-		Size = UDim2.fromOffset(190, 32),
-		BackgroundColor3 = PANEL,
-		Font = Enum.Font.GothamBold,
-		Text = "Camera sway: on",
-		TextColor3 = TEXT,
-		TextSize = 15,
-	}, box)
-	corner(sway, 8)
-	local on = true
-	sway.Activated:Connect(function()
-		on = not on
-		sway.Text = "Camera sway: " .. (if on then "on" else "off")
-		onSway(on)
-	end)
+	local function option(x, text)
+		local b = make("TextButton", {
+			Position = UDim2.fromOffset(x, 394),
+			Size = UDim2.fromOffset(190, 32),
+			BackgroundColor3 = PANEL,
+			Font = Enum.Font.GothamBold,
+			Text = text,
+			TextColor3 = TEXT,
+			TextSize = 15,
+		}, box)
+		corner(b, 8)
+		return b
+	end
+	local function toggle(x, name, changed)
+		local b, state = option(x, name .. ": on"), true
+		b.Activated:Connect(function()
+			state = not state
+			b.Text = name .. ": " .. (if state then "on" else "off")
+			changed(state)
+		end)
+	end
+	tierButton = option(0, "Graphics")
+	tierButton.Activated:Connect(on.graphics)
+	toggle(202, "Camera sway", on.sway)
+	toggle(404, "Lightning", on.lightning)
 
 	fade = make("Frame", {
 		Size = UDim2.fromScale(1, 1),
@@ -2446,6 +3607,27 @@ function Hud.start(levels, onPick, onSway)
 		BorderSizePixel = 0,
 		ZIndex = 10,
 	}, gui)
+	cover = make("TextLabel", {
+		Size = UDim2.fromScale(1, 1),
+		BackgroundColor3 = INK,
+		BorderSizePixel = 0,
+		Font = Enum.Font.Michroma,
+		Text = "",
+		TextColor3 = CYAN,
+		TextSize = 24,
+		Visible = false,
+		ZIndex = 11,
+	}, gui)
+end
+
+function Hud.setTier(name)
+	tierButton.Text = "Graphics: " .. name
+end
+
+-- Full-screen cover while a city is being built; nil takes it away.
+function Hud.loading(text)
+	cover.Visible = text ~= nil
+	cover.Text = text or ""
 end
 
 function Hud.setBests(bests)
@@ -2511,21 +3693,22 @@ return Hud
 ]]></string>
           </Properties>
         </Item>
-        <Item class="LocalScript" referent="19">
+        <Item class="LocalScript" referent="25">
           <Properties>
             <string name="Name">Main</string>
             <string name="Source"><![CDATA[-- Runs the game on the client: input -> motor -> body, camera, HUD and course rules.
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Levels = require(Shared:WaitForChild("Levels"))
 local Motor = require(Shared:WaitForChild("Motor"))
 local Audio = require(script.Parent:WaitForChild("Audio"))
 local Body = require(script.Parent:WaitForChild("Body"))
-local City = require(script.Parent:WaitForChild("City"))
 local Controls = require(script.Parent:WaitForChild("Controls"))
+local Graphics = require(script.Parent:WaitForChild("Graphics"))
 local Hands = require(script.Parent:WaitForChild("Hands"))
 local Hud = require(script.Parent:WaitForChild("Hud"))
 
@@ -2540,7 +3723,7 @@ end
 
 local level, motor = Levels[1], motors[1]
 local body, remotes
-local playing = false
+local playing, loading = false, true -- nothing is drawn until the first city is ready
 local checkpoint, clock, runId = 1, 0, 0
 local bests = {}
 local lag, previous = 0, Vector3.zero
@@ -2548,6 +3731,7 @@ local cam = { roll = 0, dip = 0, dipVel = 0, eye = 4.5, fov = BASE_FOV, turnLeft
 local respawnAt
 
 local hands = Hands.new()
+local watchFrameRate
 
 -- A beam of light over the next checkpoint.
 local beacon = Instance.new("Part")
@@ -2588,6 +3772,15 @@ local function place()
 end
 
 local function startCourse(id)
+	if loading then
+		return
+	end
+	loading = true
+	playing = false
+	Hud.loading("Loading " .. Levels[id].name)
+	Graphics.load(Levels[id])
+	Hud.loading(nil)
+	loading = false
 	level, motor = Levels[id], motors[id]
 	checkpoint, clock = 1, 0
 	runId += 1
@@ -2674,12 +3867,33 @@ Controls.onRespawn = function()
 end
 Controls.onRestart = function()
 	if playing then
-		startCourse(level.id)
+		task.spawn(startCourse, level.id)
 	end
 end
 Controls.onMenu = function()
 	if playing then
 		openMenu()
+	end
+end
+
+-- Graphics quality: chosen in the menu, and lowered by itself if it runs badly.
+local slow, autoTier = 0, true
+local function setTier(tier)
+	Graphics.setTier(tier)
+	Hud.setTier(Graphics.tierNames[tier])
+end
+
+watchFrameRate = function(dt)
+	if not autoTier or not playing or Graphics.tier == 1 then
+		slow = 0
+		return
+	end
+	-- Three seconds under about 38 frames a second, allowing for the odd hitch.
+	slow = math.max(slow + (if dt > 1 / 38 then math.min(dt, 0.1) else -dt), 0)
+	if slow > 3 then
+		slow = 0
+		setTier(Graphics.tier - 1)
+		Hud.hint("Graphics lowered to " .. Graphics.tierNames[Graphics.tier] .. " to keep things smooth. Change it in the menu.")
 	end
 end
 
@@ -2734,6 +3948,9 @@ RunService:BindToRenderStep("Runner", Enum.RenderPriority.Camera.Value + 1, func
 		Hud.update(clock, motor)
 	end
 
+	if loading then
+		return
+	end
 	local pos = previous:Lerp(motor.pos, math.clamp(lag / STEP, 0, 1))
 	if body then
 		body:update(motor, pos, look)
@@ -2766,7 +3983,18 @@ RunService:BindToRenderStep("Runner", Enum.RenderPriority.Camera.Value + 1, func
 	camera.CFrame = view * CFrame.Angles(0, 0, cam.roll)
 	camera.Focus = CFrame.new(eye)
 	camera.FieldOfView = cam.fov
-	City.update(dt, eye, level.origin)
+	if not playing then
+		-- Behind the menu, drift over the course like a survey drone.
+		local t = os.clock()
+		local far = level.goal.Z - level.origin.Z
+		local a = 0.45 + 0.4 * math.sin(t * 0.035)
+		eye = level.origin + Vector3.new(14 * math.sin(t * 0.09), 52 + 5 * math.sin(t * 0.13), far * a)
+		camera.CFrame = CFrame.lookAt(eye, eye + Vector3.new(0.35 * math.sin(t * 0.06), -0.22, -1))
+		camera.Focus = CFrame.new(eye)
+		camera.FieldOfView = 70
+	end
+	Graphics.update(dt, eye, camera.CFrame.LookVector, if playing then motor.vel else Vector3.zero, level.origin, motor.world)
+	watchFrameRate(dt)
 	if playing then
 		hands:update(dt, camera.CFrame, motor)
 	end
@@ -2778,14 +4006,34 @@ local function onCharacter(character)
 end
 
 Audio.start()
-City.start()
+Graphics.start(if UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled then 1 else 3)
+Graphics.Sky.onThunder = function()
+	Audio.play("thunder", 0.22)
+end
 Controls.start()
-Hud.start(Levels, startCourse, function(on)
-	cam.sway = on
-end)
+Hud.start(Levels, {
+	pick = startCourse,
+	sway = function(on)
+		cam.sway = on
+	end,
+	lightning = function(on)
+		Graphics.Sky.lightning = on
+	end,
+	graphics = function()
+		autoTier = false
+		setTier(Graphics.tier % 3 + 1)
+	end,
+})
+Hud.setTier(Graphics.tierNames[Graphics.tier])
 motor:reset(level.checkpoints[1].pos)
 previous = motor.pos
-openMenu()
+Hud.loading("Building the city")
+task.spawn(function()
+	Graphics.load(level)
+	loading = false
+	Hud.loading(nil)
+	openMenu()
+end)
 player.CharacterAdded:Connect(onCharacter)
 if player.Character then
 	task.spawn(onCharacter, player.Character)
@@ -2807,7 +4055,7 @@ end)
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="20">
+  <Item class="Workspace" referent="26">
     <Properties>
       <string name="Name">Workspace</string>
       <float name="FallenPartsDestroyHeight">-2000</float>

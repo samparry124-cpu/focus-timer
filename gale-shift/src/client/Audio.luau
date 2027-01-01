@@ -10,6 +10,7 @@ local FILES = {
 	land = { "rbxasset://sounds/action_jump_land.mp3", 0.5 },
 	wind = { "rbxasset://sounds/action_falling.mp3", 0 },
 	swoosh = { "rbxasset://sounds/swoosh.wav", 0.35 },
+	thunder = { "rbxasset://sounds/action_jump_land.mp3", 0.9 },
 	ping = { "rbxasset://sounds/electronicpingshort.wav", 0.4 },
 }
 

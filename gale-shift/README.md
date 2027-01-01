@@ -9,8 +9,8 @@ It is an original game, with its own setting, look and courses.
 ## Play it
 
 1. Open `GaleShift.rbxlx` in Roblox Studio.
-2. Press **Play** (F5). The courses are built when the game starts, so the editor view is
-   empty until then.
+2. Press **Play** (F5). The city is built when the game starts, so the editor view is empty
+   until then.
 
 To save best times between sessions, publish the place and turn on **Game Settings →
 Security → Enable Studio Access to API Services**.
@@ -30,12 +30,16 @@ Phones and tablets get on-screen buttons, where sprint is a toggle. Low rails ar
 The city is built by the game's own code from plain parts. Nothing comes from the Toolbox or the
 web, so there are no outside scripts in the place.
 
+The menu has a graphics setting (Low, Medium, High). The game also lowers it by itself if it
+runs slowly, until you pick one.
+
 ## Change it
 
 - `src/shared/Motor.luau`: how movement feels. Every number is in the table at the top.
 - `src/shared/Levels.luau`: the courses, medals and hints.
-- `src/server/Scenery.luau`: colours, sky, buildings and signs.
-- `src/client/`: traffic, rain, camera, hands, sound, controls and menus.
+- `src/client/Graphics/`: everything you see. `Kit` has the colours, `Course` dresses the route,
+  `Skyline` and `Signs` build the city, and `Sky`, `Rain` and `Traffic` bring it to life.
+- `src/client/`: camera, hands, sound, controls and menus.
 
 Build with [Rojo](https://rojo.space), and test with [Lune](https://github.com/lune-org/lune):
 

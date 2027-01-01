@@ -2,14 +2,15 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Levels = require(Shared:WaitForChild("Levels"))
 local Motor = require(Shared:WaitForChild("Motor"))
 local Audio = require(script.Parent:WaitForChild("Audio"))
 local Body = require(script.Parent:WaitForChild("Body"))
-local City = require(script.Parent:WaitForChild("City"))
 local Controls = require(script.Parent:WaitForChild("Controls"))
+local Graphics = require(script.Parent:WaitForChild("Graphics"))
 local Hands = require(script.Parent:WaitForChild("Hands"))
 local Hud = require(script.Parent:WaitForChild("Hud"))
 
@@ -24,7 +25,7 @@ end
 
 local level, motor = Levels[1], motors[1]
 local body, remotes
-local playing = false
+local playing, loading = false, true -- nothing is drawn until the first city is ready
 local checkpoint, clock, runId = 1, 0, 0
 local bests = {}
 local lag, previous = 0, Vector3.zero
@@ -32,6 +33,7 @@ local cam = { roll = 0, dip = 0, dipVel = 0, eye = 4.5, fov = BASE_FOV, turnLeft
 local respawnAt
 
 local hands = Hands.new()
+local watchFrameRate
 
 -- A beam of light over the next checkpoint.
 local beacon = Instance.new("Part")
@@ -72,6 +74,15 @@ local function place()
 end
 
 local function startCourse(id)
+	if loading then
+		return
+	end
+	loading = true
+	playing = false
+	Hud.loading("Loading " .. Levels[id].name)
+	Graphics.load(Levels[id])
+	Hud.loading(nil)
+	loading = false
 	level, motor = Levels[id], motors[id]
 	checkpoint, clock = 1, 0
 	runId += 1
@@ -158,12 +169,33 @@ Controls.onRespawn = function()
 end
 Controls.onRestart = function()
 	if playing then
-		startCourse(level.id)
+		task.spawn(startCourse, level.id)
 	end
 end
 Controls.onMenu = function()
 	if playing then
 		openMenu()
+	end
+end
+
+-- Graphics quality: chosen in the menu, and lowered by itself if it runs badly.
+local slow, autoTier = 0, true
+local function setTier(tier)
+	Graphics.setTier(tier)
+	Hud.setTier(Graphics.tierNames[tier])
+end
+
+watchFrameRate = function(dt)
+	if not autoTier or not playing or Graphics.tier == 1 then
+		slow = 0
+		return
+	end
+	-- Three seconds under about 38 frames a second, allowing for the odd hitch.
+	slow = math.max(slow + (if dt > 1 / 38 then math.min(dt, 0.1) else -dt), 0)
+	if slow > 3 then
+		slow = 0
+		setTier(Graphics.tier - 1)
+		Hud.hint("Graphics lowered to " .. Graphics.tierNames[Graphics.tier] .. " to keep things smooth. Change it in the menu.")
 	end
 end
 
@@ -218,6 +250,9 @@ RunService:BindToRenderStep("Runner", Enum.RenderPriority.Camera.Value + 1, func
 		Hud.update(clock, motor)
 	end
 
+	if loading then
+		return
+	end
 	local pos = previous:Lerp(motor.pos, math.clamp(lag / STEP, 0, 1))
 	if body then
 		body:update(motor, pos, look)
@@ -250,7 +285,18 @@ RunService:BindToRenderStep("Runner", Enum.RenderPriority.Camera.Value + 1, func
 	camera.CFrame = view * CFrame.Angles(0, 0, cam.roll)
 	camera.Focus = CFrame.new(eye)
 	camera.FieldOfView = cam.fov
-	City.update(dt, eye, level.origin)
+	if not playing then
+		-- Behind the menu, drift over the course like a survey drone.
+		local t = os.clock()
+		local far = level.goal.Z - level.origin.Z
+		local a = 0.45 + 0.4 * math.sin(t * 0.035)
+		eye = level.origin + Vector3.new(14 * math.sin(t * 0.09), 52 + 5 * math.sin(t * 0.13), far * a)
+		camera.CFrame = CFrame.lookAt(eye, eye + Vector3.new(0.35 * math.sin(t * 0.06), -0.22, -1))
+		camera.Focus = CFrame.new(eye)
+		camera.FieldOfView = 70
+	end
+	Graphics.update(dt, eye, camera.CFrame.LookVector, if playing then motor.vel else Vector3.zero, level.origin, motor.world)
+	watchFrameRate(dt)
 	if playing then
 		hands:update(dt, camera.CFrame, motor)
 	end
@@ -262,14 +308,34 @@ local function onCharacter(character)
 end
 
 Audio.start()
-City.start()
+Graphics.start(if UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled then 1 else 3)
+Graphics.Sky.onThunder = function()
+	Audio.play("thunder", 0.22)
+end
 Controls.start()
-Hud.start(Levels, startCourse, function(on)
-	cam.sway = on
-end)
+Hud.start(Levels, {
+	pick = startCourse,
+	sway = function(on)
+		cam.sway = on
+	end,
+	lightning = function(on)
+		Graphics.Sky.lightning = on
+	end,
+	graphics = function()
+		autoTier = false
+		setTier(Graphics.tier % 3 + 1)
+	end,
+})
+Hud.setTier(Graphics.tierNames[Graphics.tier])
 motor:reset(level.checkpoints[1].pos)
 previous = motor.pos
-openMenu()
+Hud.loading("Building the city")
+task.spawn(function()
+	Graphics.load(level)
+	loading = false
+	Hud.loading(nil)
+	openMenu()
+end)
 player.CharacterAdded:Connect(onCharacter)
 if player.Character then
 	task.spawn(onCharacter, player.Character)

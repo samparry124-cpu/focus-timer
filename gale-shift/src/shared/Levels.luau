@@ -1,6 +1,10 @@
 -- Course data. Everything is written in course coordinates: f = forward (-Z),
 -- x = right, y = up. `route` is the line the test bot runs to prove a course works.
 
+local function flat(v)
+	return Vector3.new(v.X, 0, v.Z)
+end
+
 local function builder(origin)
 	local L = { boxes = {}, zips = {}, checkpoints = {}, route = {}, origin = origin }
 
@@ -63,6 +67,60 @@ local function builder(origin)
 	-- wait: only counts once the runner is in that state.
 	function L.go(f, x, act, hold, wait)
 		table.insert(L.route, { pos = at(f, x, 0), act = act, hold = hold, wait = wait })
+	end
+
+	-- Machinery along the sides of the roofs: solid, low enough to vault, and kept
+	-- off the route and out from under anything overhead.
+	function L.furnish(seed)
+		local function rand()
+			seed = (seed * 1103515245 + 12345) % 2147483648
+			return seed / 2147483648
+		end
+		local function nearRoute(x, z)
+			for i = 1, #L.route - 1 do
+				local a, b = L.route[i].pos, L.route[i + 1].pos
+				local dx, dz = b.X - a.X, b.Z - a.Z
+				local len = dx * dx + dz * dz
+				local s = if len > 0 then math.clamp(((x - a.X) * dx + (z - a.Z) * dz) / len, 0, 1) else 0
+				if (Vector3.new(x - a.X - dx * s, 0, z - a.Z - dz * s)).Magnitude < 7.5 then
+					return true
+				end
+			end
+			return false
+		end
+		local props = {}
+		for _, b in L.boxes do
+			local p, h = b.cf.Position, b.size / 2
+			if b.kind ~= "tower" then
+				continue
+			end
+			for z = p.Z - h.Z + 11, p.Z + h.Z - 11, 12 do
+				for _, side in { -1, 1 } do
+					local size = Vector3.new(3 + rand(), 2.6 + rand() * 1.2, 4 + rand() * 2.5)
+					local at = Vector3.new(p.X + side * (h.X - size.X / 2 - 0.3), p.Y + h.Y + size.Y / 2, z)
+					local blocked = rand() > 0.62 or nearRoute(at.X, at.Z)
+					-- Fast flights out of an updraft land anywhere on the next roof.
+					for _, o in L.boxes do
+						if o.kind == "updraft" and (flat(o.cf.Position) - flat(at)).Magnitude < 75 then
+							blocked = true
+						end
+					end
+					for _, o in L.boxes do
+						local d = o.cf.Position - at
+						local reach = (o.size + size) / 2 + Vector3.new(3, 8, 3)
+						if o ~= b and math.abs(d.X) < reach.X and math.abs(d.Y) < reach.Y and math.abs(d.Z) < reach.Z then
+							blocked = true
+						end
+					end
+					if not blocked then
+						table.insert(props, { kind = "prop", cf = CFrame.new(at), size = size, solid = true })
+					end
+				end
+			end
+		end
+		for _, prop in props do
+			table.insert(L.boxes, prop)
+		end
 	end
 	return L
 end
@@ -193,7 +251,7 @@ local function stormbreak()
 	L.go(330, 0, "roll", 0.1)
 	L.checkpoint(326, 0, 0, "Climb, then catch the cable.")
 	L.go(344, 0, "jump")
-	L.deck(350, 380, -12, 12, 13)
+	L.deck(350, 380, -18, 18, 13)
 	L.go(362, 0, nil, nil, "Ground")
 	L.go(378, 0, "jump")
 	L.zip(380, 0, 22, 480, 0, -4)
@@ -223,10 +281,10 @@ local Levels = { firstLight(), crosswind(), stormbreak() }
 for i, level in Levels do
 	level.id = i
 	level.killY = -62
+	level.furnish(i * 41)
 end
 
 Levels.CheckpointRadius = 13
-Levels.StreetLevel = -76
 
 -- True when feet at `pos` are on the marker at `target`.
 function Levels.reached(pos, target)

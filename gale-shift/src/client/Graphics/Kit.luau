@@ -32,10 +32,12 @@ Kit.Windows = {
 -- the player has already moved on to another course.
 local made = 0
 Kit.stop = nil
+Kit.batch = 300
 
 local function count()
 	made += 1
-	if made % 300 == 0 then
+	if made >= Kit.batch then
+		made = 0
 		task.wait()
 		if Kit.stop and Kit.stop() then
 			error("build cancelled", 0)

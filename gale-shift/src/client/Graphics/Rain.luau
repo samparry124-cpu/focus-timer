@@ -67,7 +67,7 @@ end
 
 -- Where a drop at `pos` will stop: the first course surface below it.
 local function floorBelow(world, pos, depth)
-	local hit = World.ray(world:near(pos + DOWN * depth / 2, depth / 2 + 1), pos, DOWN, depth)
+	local hit = World.ray(world:column(pos), pos, DOWN, depth)
 	return hit and hit.point.Y
 end
 

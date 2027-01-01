@@ -17,6 +17,510 @@
       </Properties>
       <Item class="ModuleScript" referent="3">
         <Properties>
+          <string name="Name">City</string>
+          <string name="Source"><![CDATA[-- The open city: a grid of buildings over four districts, and every way to get from
+-- one to the next. The layout is plain data plus rules, and always comes out the same.
+--
+-- `nodes` are places to stand (a roof, or the floor of a building you can enter).
+-- `links` are runs between them, as waypoints. The guide line follows links, time
+-- trials are made of them, and the tests make the bot run every single one.
+local City = {}
+
+local ORIGIN = Vector3.new(-5000, 0, 0)
+local PITCH, AVENUE = 76, 36 -- building spacing, and the extra width of the two avenues
+local STREET = -76
+local LANE = 7 -- links leave and arrive this far right of the middle of a side
+local STOREY = 15 -- ceiling height inside
+local ROOF = STOREY + 2
+
+-- Height of each roof (or floor), north at the top. Neighbours differ by 12 or less
+-- (jump, climb or drop) or by 16 or more (rising air one way, a cable the other).
+local HEIGHTS = {
+	{ 24, 32, 24, 16, 24, 40, 52, 60, 48, 40 },
+	{ 16, 24, 36, 28, 20, 40, 60, 78, 60, 44 },
+	{ 12, 20, 28, 20, 14, 36, 56, 84, 72, 48 },
+	{ 8, 14, 20, 14, 10, 32, 44, 60, 52, 40 },
+	{ 4, 8, 12, 8, 6, 20, 30, 40, 34, 28 },
+	{ 0, 4, 0, -4, 0, 6, 12, 16, 10, 4 },
+	{ -4, 0, 6, 2, -2, 0, 6, 10, 0, -8 },
+	{ 0, 8, 12, 4, 0, -6, 2, 14, 4, -4 },
+	{ -6, 0, 4, -4, -8, -12, -4, 6, 10, 0 },
+	{ -10, -4, 0, -6, -10, -8, 0, 4, 0, -6 },
+}
+
+City.Districts = {
+	stacks = { name = "The Stacks", roofs = { "garden", "hut", "laundry", "coolers" } },
+	exchange = { name = "The Exchange", roofs = { "solar", "hut", "coolers", "lounge" } },
+	market = { name = "Night Market", roofs = { "stalls", "hut", "garden", "tank" } },
+	yard = { name = "Relay Yard", roofs = { "containers", "tank", "coolers", "containers" } },
+}
+
+-- Buildings you can run through, as [row][column] = what is inside.
+local INSIDE = {
+	[1] = { [2] = "apartment", [6] = "office", [9] = "gallery" },
+	[2] = { [4] = "greenhouse" },
+	[3] = { [1] = "apartment" },
+	[4] = { [2] = "hideout", [4] = "laundry", [6] = "hideout", [10] = "office" },
+	[7] = { [2] = "hideout", [7] = "hideout", [9] = "servers" },
+	[8] = { [4] = "arcade", [9] = "workshop" },
+	[9] = { [2] = "noodles", [8] = "servers" },
+	[10] = { [4] = "arcade" },
+}
+-- Walkways instead of a leap, by the two buildings they join.
+local BRIDGES = { ["5,5-6,5"] = true, ["6,5-6,6"] = true, ["10,5-10,6"] = true, ["5,1-6,1"] = true, ["5,10-6,10"] = false }
+
+City.id, City.name, City.origin = 10, "The open city", ORIGIN
+City.street, City.storey, City.roof = STREET, STOREY, ROOF
+City.boxes, City.zips, City.sparks, City.nodes, City.links, City.plots = {}, {}, {}, {}, {}, {}
+City.killY = STREET + 14
+City.checkpoints = {}
+
+local seed = 90210
+local function rand()
+	seed = (seed * 1103515245 + 12345) % 2147483648
+	return seed / 2147483648
+end
+
+local function box(kind, cf, size, look, plot)
+	local b = { kind = kind, cf = cf, size = size, solid = kind ~= "updraft", look = look, plot = plot }
+	table.insert(City.boxes, b)
+	return b
+end
+
+-- Plots and nodes --------------------------------------------------------
+local function spot(i)
+	return (i - 5.5) * PITCH + (if i > 5 then AVENUE / 2 else -AVENUE / 2)
+end
+
+local function node(plot, y, upper)
+	local n = { id = #City.nodes + 1, plot = plot, pos = Vector3.new(plot.x, y, plot.z), upper = upper, links = {} }
+	table.insert(City.nodes, n)
+	return n
+end
+
+local grid = {}
+for r = 1, 10 do
+	grid[r] = {}
+	for c = 1, 10 do
+		local theme = INSIDE[r] and INSIDE[r][c]
+		local plot = {
+			row = r,
+			column = c,
+			x = ORIGIN.X + spot(c),
+			z = ORIGIN.Z + spot(r),
+			y = HEIGHTS[r][c],
+			theme = theme,
+			hx = if theme then 30 else 28.5 + math.floor(rand() * 3),
+			hz = if theme then 30 else 28.5 + math.floor(rand() * 3),
+			district = if r <= 5 then (if c <= 5 then "stacks" else "exchange") else (if c <= 5 then "market" else "yard"),
+			lanes = {}, -- { upper, from, to }: kept clear of anything in the way
+			open = {}, -- sides with a way through
+			index = (r - 1) * 10 + c,
+		}
+		plot.node = node(plot, plot.y, false)
+		if theme then
+			plot.top = node(plot, plot.y + ROOF, true)
+		end
+		grid[r][c] = plot
+		table.insert(City.plots, plot)
+		box("tower", CFrame.new(plot.x, (STREET + plot.y) / 2, plot.z), Vector3.new(plot.hx * 2, plot.y - STREET, plot.hz * 2), nil, plot)
+	end
+end
+
+function City.plotAt(pos)
+	local best, far = nil, 52
+	for _, p in City.plots do
+		local d = math.max(math.abs(pos.X - p.x), math.abs(pos.Z - p.z))
+		if d < far then
+			best, far = p, d
+		end
+	end
+	return best
+end
+
+-- Links ------------------------------------------------------------------
+-- Headings as turns from north; a frame's forward is the way the link runs.
+local SIDES = {
+	north = { dr = -1, dc = 0, turn = 0 },
+	west = { dr = 0, dc = -1, turn = math.pi / 2 },
+	south = { dr = 1, dc = 0, turn = math.pi },
+	east = { dr = 0, dc = 1, turn = -math.pi / 2 },
+}
+local OPPOSITE = { north = "south", south = "north", east = "west", west = "east" }
+
+local function addLink(a, b, kind, points, seconds)
+	local length, last = 0, a.pos
+	for _, p in points do
+		length += (p.pos - last).Magnitude
+		last = p.pos
+	end
+	local l = { from = a, to = b, kind = kind, points = points, cost = length / 34 + (seconds or 0) }
+	table.insert(City.links, l)
+	table.insert(a.links, l)
+	return l
+end
+
+local function connect(a, b, side)
+	local pa, pb = a.plot, b.plot
+	local s = SIDES[side]
+	local along = s.dr ~= 0
+	local reachA, reachB = if along then pa.hz else pa.hx, if along then pb.hz else pb.hx
+	local apart = math.abs(if along then pb.z - pa.z else pb.x - pa.x)
+	local gap = apart - reachA - reachB
+	local turn = CFrame.Angles(0, s.turn, 0)
+	local frame = CFrame.new(a.pos) * turn * CFrame.new(0, 0, -reachA)
+	local rise = b.pos.Y - a.pos.Y
+	local wide = gap > 30
+	local name = if pa.index < pb.index
+		then string.format("%d,%d-%d,%d", pa.row, pa.column, pb.row, pb.column)
+		else string.format("%d,%d-%d,%d", pb.row, pb.column, pa.row, pa.column)
+
+	local function at(f, x, y)
+		return frame * Vector3.new(x, y, -f)
+	end
+	local function put(kind, f0, f1, x0, x1, y0, y1, look)
+		return box(kind, frame * CFrame.new((x0 + x1) / 2, (y0 + y1) / 2, -(f0 + f1) / 2), Vector3.new(x1 - x0, y1 - y0, f1 - f0), look, pa)
+	end
+	local function lanes(x)
+		table.insert(pa.lanes, { upper = a.upper, from = a.pos, to = at(0, x, 0) })
+		table.insert(pb.lanes, { upper = b.upper, from = b.pos, to = at(gap, x, rise) })
+	end
+	local function finish(kind, points, seconds)
+		table.insert(points, { pos = b.pos, radius = 5, wait = "Ground" })
+		local l = addLink(a, b, kind, points, seconds)
+		l.edge, l.gap, l.side = frame, gap, side
+		return l
+	end
+	if not a.upper then
+		pa.open[side] = true
+	end
+	if not b.upper then
+		pb.open[OPPOSITE[side]] = true
+	end
+
+	if BRIDGES[name] or (not wide and math.abs(rise) <= 4 and not pa.theme and not pb.theme and (pa.index * 7 + pb.index * 7) % 5 == 0) then
+		lanes(0)
+		if pa.index < pb.index then
+			-- One walkway serves both directions.
+			local run = math.sqrt(gap * gap + rise * rise)
+			box("walkway", frame * CFrame.new(0, rise / 2, -gap / 2) * CFrame.Angles(math.atan2(rise, gap), 0, 0) * CFrame.new(0, -0.75, 0), Vector3.new(8, 1.5, run + 1), nil, pa)
+		end
+		return finish("walkway", { { pos = at(-3, 0, 0), radius = 3 }, { pos = at(gap + 3, 0, rise), radius = 3 } })
+	end
+	lanes(LANE)
+	local leap = { pos = at(-1.3, LANE, 0), act = "jump" }
+
+	-- Something to vault or slide under on the way to the edge.
+	if not a.upper and not pa.theme then
+		local roll = (pa.index * 13 + #side * 5) % 7
+		if roll < 2 then
+			put("guide", 10, 11.5, LANE - 5, LANE + 5, 0, 3).cf *= CFrame.new(0, 0, reachA)
+		elseif roll == 2 then
+			put("barrier", 14, 17, LANE - 5.5, LANE + 5.5, 4, 9).cf *= CFrame.new(0, 0, reachA)
+		end
+		if roll == 2 then
+			local from, to = a.pos, leap.pos
+			local before = { pos = from:Lerp(to, 9.5 / reachA), act = "slide", hold = 0.4, radius = 1.5 }
+			leap.before = before
+		end
+	end
+	local points = if leap.before then { leap.before, leap } else { leap }
+
+	if rise > 14 and not wide then
+		-- Rising air fills the gap and lifts the runner over the edge.
+		put("updraft", 1, gap - 1, LANE - (gap - 2) / 2, LANE + (gap - 2) / 2, -24, rise + 2)
+		table.insert(points, { pos = at(gap + 7, LANE, rise), radius = 4, wait = "Ground" })
+		return finish("updraft", points, 0.8)
+	elseif wide and rise >= -8 and rise <= 2 then
+		put("guide", 3, gap - 3, LANE + 2, LANE + 4, -10, 20)
+		table.insert(points, { pos = at(gap + 5, LANE, rise), radius = 4 })
+		return finish("wallrun", points)
+	elseif wide or rise < -13 then
+		local up = rise > 0
+		local z = { a = at(0, LANE, 9), b = at(gap + (if up then 4 else 9), LANE, rise + (if up then 9 else 8)), plot = pa }
+		table.insert(City.zips, z)
+		table.insert(points, { pos = at(gap + 14, LANE, rise), radius = 4, wait = "Ground" })
+		return finish("cable", points, -0.3)
+	end
+	table.insert(points, { pos = at(gap + 6, LANE, rise), radius = 4, wait = if rise > 3 then "Ground" else nil })
+	return finish(if rise > 3 then "climb" else "jump", points, if rise > 3 then 0.6 else 0)
+end
+
+for r = 1, 10 do
+	for c = 1, 10 do
+		local p = grid[r][c]
+		for _, side in { "north", "west", "south", "east" } do
+			local s = SIDES[side]
+			local q = grid[r + s.dr] and grid[r + s.dr][c + s.dc]
+			local across = (s.dr ~= 0 and math.min(r, r + s.dr) == 5) or (s.dc ~= 0 and math.min(c, c + s.dc) == 5)
+			-- Cables cannot end indoors, so no avenue crossing starts or ends there.
+			if q and not (across and (p.theme or q.theme)) then
+				-- Coming from above, a runner catches the roof edge rather than the doorway.
+				local over = q.top and p.y - q.y > 2
+				connect(p.node, if over then q.top else q.node, side)
+			end
+			-- From the roof of a building with an inside, down to its neighbours.
+			if q and p.top and not across and not q.theme then
+				local drop = p.top.pos.Y - q.y
+				if drop >= 3 and drop <= 12 or drop >= 20 then
+					connect(p.top, q.node, side)
+				end
+			end
+		end
+	end
+end
+
+-- Inside -----------------------------------------------------------------
+-- The middle of each side is open and the lanes to it stay clear. Furniture fills
+-- three corners; the fourth has a vent that blows the runner up through the roof.
+local FURNITURE = {
+	apartment = { tall = { "wardrobe", 8 }, wall = { "kitchen", 3.4 }, mid = { { "sofa", 7, 3, 3.4 }, { "bed", 5, 2.4, 8 }, { "table", 6, 3, 4 } } },
+	hideout = { tall = { "lockers", 8 }, wall = { "screens", 3.4 }, mid = { { "sofa", 7, 3, 3.4 }, { "table", 7, 3.2, 5 }, { "crates", 5, 3.6, 5 } } },
+	office = { tall = { "shelves", 8.5 }, wall = { "cabinet", 3.6 }, mid = { { "desk", 8, 3.2, 4 }, { "desk", 8, 3.2, 4 }, { "sofa", 7, 3, 3.4 } } },
+	gallery = { tall = { "painting", 9 }, wall = { "bench", 2 }, mid = { { "plinth", 4, 3.4, 4 }, { "plinth", 4, 3.4, 4 }, { "plinth", 4, 3.4, 4 } } },
+	greenhouse = { tall = { "trellis", 9 }, wall = { "planter", 2.6 }, mid = { { "planter", 9, 2.6, 4 }, { "planter", 9, 2.6, 4 }, { "table", 6, 3, 4 } } },
+	laundry = { tall = { "shelves", 8 }, wall = { "washers", 4 }, mid = { { "bench", 8, 2, 3 }, { "washers", 7, 4, 4 }, { "table", 6, 3, 4 } } },
+	servers = { tall = { "rack", 9 }, wall = { "rack", 9 }, mid = { { "rack", 9, 9, 3 }, { "desk", 8, 3.2, 4 }, { "rack", 9, 9, 3 } } },
+	workshop = { tall = { "shelves", 8.5 }, wall = { "workbench", 3.4 }, mid = { { "engine", 6, 4, 5 }, { "workbench", 8, 3.4, 4 }, { "crates", 5, 3.6, 5 } } },
+	arcade = { tall = { "cabinets", 7.5 }, wall = { "cabinets", 7.5 }, mid = { { "cabinets", 8, 7.5, 4 }, { "sofa", 7, 3, 3.4 }, { "table", 6, 3, 4 } } },
+	noodles = { tall = { "shelves", 8 }, wall = { "kitchen", 3.4 }, mid = { { "booth", 8, 3.4, 5 }, { "booth", 8, 3.4, 5 }, { "table", 5, 3, 5 } } },
+}
+
+local function indoors(plot)
+	local base = CFrame.new(plot.x, plot.y, plot.z)
+	local function put(kind, x, y, z, w, h, d, look)
+		return box(kind, base * CFrame.new(x, y + h / 2, z), Vector3.new(w, h, d), look, plot)
+	end
+	for side, s in SIDES do
+		local turn = CFrame.Angles(0, s.turn, 0)
+		local function wall(x, w, kind, look)
+			box(kind, base * turn * CFrame.new(x, STOREY / 2, -29.5), Vector3.new(w, STOREY, 1), look, plot)
+		end
+		if plot.open[side] then
+			wall(-21.25, 17.5, "window")
+			wall(21.25, 17.5, "wall")
+			wall(0, 1.6, "pillar")
+			-- A counter on the way in, low enough to vault without breaking stride.
+			if (plot.index + #side) % 2 == 0 then
+				box("prop", base * turn * CFrame.new(-LANE, 1.5, -13.5), Vector3.new(9, 3, 1.6), "counter", plot)
+			end
+		else
+			wall(-15, 30, "wall")
+			wall(15, 30, "window")
+		end
+	end
+
+	local corners = { { -1, -1 }, { 1, -1 }, { 1, 1 }, { -1, 1 } }
+	local vent = plot.index % 4 + 1
+	local set, used = FURNITURE[plot.theme], 0
+	for i, q in corners do
+		local sx, sz = q[1], q[2]
+		if i == vent then
+			plot.vent = Vector3.new(plot.x + sx * 21.5, plot.y, plot.z + sz * 21.5)
+			box("updraft", CFrame.new(plot.vent + Vector3.new(0, 12, 0)), Vector3.new(14, 24, 14), "vent", plot)
+			-- The roof, in four pieces round the hatch.
+			local y = STOREY
+			put("ceiling", 0, y, sz * -8, 60, 2, 44)
+			put("ceiling", 0, y, sz * 29.5, 60, 2, 1)
+			put("ceiling", sx * -8, y, sz * 21.5, 44, 2, 15)
+			put("ceiling", sx * 29.5, y, sz * 21.5, 1, 2, 15)
+			-- Screens on the far sides of the hatch, to stop anyone sailing off the roof.
+			put("screen", sx * 29.5, ROOF, sz * 21.5, 1, 7, 17)
+			put("screen", sx * 21.5, ROOF, sz * 29.5, 15, 7, 1)
+			continue
+		end
+		used += 1
+		local m = set.mid[used]
+		put("prop", sx * 28, 0, sz * 20.5, 2, set.tall[2], 12, set.tall[1])
+		put("prop", sx * 20, 0, sz * 27.7, 11, set.wall[2], 2.6, set.wall[1])
+		put("prop", sx * 19.5, 0, sz * 19, m[2], m[3], m[4], m[1])
+		table.insert(City.sparks, (base * CFrame.new(sx * 24.6, 2.5, sz * 24)).Position)
+		if used > 1 then
+			table.remove(City.sparks)
+		end
+	end
+	addLink(plot.node, plot.top, "vent", {
+		{ pos = plot.vent + Vector3.new(0, ROOF + 3, 0), act = "rise", radius = 2 },
+		{ pos = plot.top.pos, radius = 5, wait = "Ground" },
+	}, 1)
+	table.insert(plot.lanes, { upper = true, from = plot.top.pos, to = plot.vent + Vector3.new(0, ROOF, 0) })
+end
+
+-- Roofs ------------------------------------------------------------------
+local SETS = {
+	hut = { { "hut", 0, 0, 11, 9, 11 } },
+	coolers = { { "cooler", -3, -3, 5, 3.6, 6 }, { "cooler", 4, -3, 5, 3.6, 6 }, { "cooler", 0, 4.5, 9, 3, 4 } },
+	garden = { { "planter", 0, -5, 12, 2.6, 3.4 }, { "planter", 0, 4.5, 12, 2.6, 3.4 }, { "bench", 0, 0, 7, 2, 2.4 } },
+	laundry = { { "hut", -2, 3, 8, 8.5, 7 }, { "crates", 4.5, -4, 4, 3.6, 4 } },
+	solar = { { "solar", 0, -5, 12, 2.4, 4 }, { "solar", 0, 0.5, 12, 2.4, 4 }, { "solar", 0, 6, 12, 2.4, 3 } },
+	lounge = { { "sofa", -3, -4, 7, 3, 3.4 }, { "planter", 0, 5.5, 12, 2.6, 3 }, { "table", 4, 0, 4, 3, 4 } },
+	stalls = { { "stall", -2, -4, 8, 3.2, 4 }, { "stall", 2, 4, 8, 3.2, 4 } },
+	tank = { { "tank", 1, 1, 9, 11, 9 }, { "crates", -5, -5, 3.6, 3.6, 3.6 } },
+	containers = { { "container", -3.5, 0, 6, 6.5, 13 }, { "container", 4, 2, 6, 4, 9 }, { "crates", 4, -5, 3.6, 3.6, 3.6 } },
+}
+
+local function laneGap(lanes, upper, x, z)
+	local best = math.huge
+	for _, lane in lanes do
+		if lane.upper == upper then
+			local dx, dz = lane.to.X - lane.from.X, lane.to.Z - lane.from.Z
+			local len = dx * dx + dz * dz
+			local s = math.clamp(((x - lane.from.X) * dx + (z - lane.from.Z) * dz) / math.max(len, 1e-3), 0, 1)
+			best = math.min(best, Vector3.new(x - lane.from.X - dx * s, 0, z - lane.from.Z - dz * s).Magnitude)
+		end
+	end
+	return best
+end
+
+local function outdoors(plot, upper)
+	local y = plot.y + (if upper then ROOF else 0)
+	local names = City.Districts[plot.district].roofs
+	for i, q in { { -1, -1 }, { 1, -1 }, { 1, 1 }, { -1, 1 } } do
+		local cx, cz = plot.x + q[1] * (plot.hx - 8), plot.z + q[2] * (plot.hz - 8)
+		local vent = upper and plot.vent and Vector3.new(plot.vent.X - cx, 0, plot.vent.Z - cz).Magnitude < 12
+		if vent then
+			continue
+		end
+		local roll, placed = rand(), 0
+		if roll < 0.8 then
+			for _, item in SETS[names[math.floor(rand() * #names) + 1]] do
+				local x, z, w, h, d = cx + item[2] * q[1], cz + item[3] * q[2], item[4], item[5], item[6]
+				-- Every corner of it has to stand well off the lanes.
+				local clear = math.huge
+				for _, ox in { -w / 2, 0, w / 2 } do
+					for _, oz in { -d / 2, 0, d / 2 } do
+						clear = math.min(clear, laneGap(plot.lanes, upper, x + ox, z + oz))
+					end
+				end
+				if clear > 3.6 then
+					placed += 1
+					box("prop", CFrame.new(x, y + h / 2, z), Vector3.new(w, h, d), item[1], plot)
+				end
+			end
+		end
+		if placed == 0 and laneGap(plot.lanes, upper, cx, cz) > 3 and #City.sparks < 40 and (plot.index + i) % 3 == 0 then
+			table.insert(City.sparks, Vector3.new(cx, y + 2.5, cz))
+		end
+	end
+end
+
+for _, plot in City.plots do
+	if plot.theme then
+		indoors(plot)
+		outdoors(plot, true)
+	else
+		outdoors(plot, false)
+	end
+end
+
+-- Getting around ---------------------------------------------------------
+-- Quickest chain of links between two nodes, or nil.
+function City.path(from, to)
+	local cost, via, open, done = { [from.id] = 0 }, {}, { from }, {}
+	while #open > 0 do
+		local k = 1
+		for i, n in open do
+			if cost[n.id] < cost[open[k].id] then
+				k = i
+			end
+		end
+		local n = table.remove(open, k)
+		if n == to then
+			local out = {}
+			while via[n.id] do
+				table.insert(out, 1, via[n.id])
+				n = via[n.id].from
+			end
+			return out, cost[to.id]
+		end
+		done[n.id] = true
+		for _, l in n.links do
+			local c = cost[n.id] + l.cost
+			if not done[l.to.id] and (not cost[l.to.id] or c < cost[l.to.id]) then
+				if not cost[l.to.id] then
+					table.insert(open, l.to)
+				end
+				cost[l.to.id], via[l.to.id] = c, l
+			end
+		end
+	end
+	return nil
+end
+
+-- The node someone at `pos` is standing on.
+function City.nodeAt(pos)
+	local plot = City.plotAt(pos)
+	if not plot then
+		return nil
+	end
+	return if plot.top and pos.Y > plot.y + ROOF - 3 then plot.top else plot.node
+end
+
+function City.at(row, column, upper)
+	local p = grid[row][column]
+	return if upper then p.top else p.node
+end
+
+-- Hideouts: once found, they can be travelled to from the map.
+City.hideouts = {}
+for i, h in { { "The Drying Room", 4, 2 }, { "Floor Nine", 4, 6 }, { "Back Kitchen", 7, 2 }, { "Signal Box", 7, 7 } } do
+	City.hideouts[i] = { id = i, name = h[1], node = City.at(h[2], h[3]), pos = City.at(h[2], h[3]).pos }
+end
+
+-- Time trials: touch each gate in order and get to the end. The way between is up to
+-- the runner. Each has the same shape as a course, so boards, ghosts and medals just work.
+City.trials = {}
+for i, t in {
+	{ "Washday", "Through the laundry, out over the greenhouse.", { 27, 36, 58 }, { { 5, 2 }, { 4, 4 }, { 2, 4 }, { 1, 2, true } } },
+	{ "Closing Bell", "Lobby to gallery before the doors lock.", { 21, 28, 45 }, { { 5, 8 }, { 4, 7 }, { 2, 7 }, { 1, 9, true } } },
+	{ "Last Orders", "Arcade, noodle bar, arcade.", { 34, 46, 74 }, { { 6, 2 }, { 8, 4 }, { 9, 2 }, { 10, 4 } } },
+	{ "Dead Freight", "Over the containers, through the racks.", { 33, 44, 72 }, { { 6, 8 }, { 8, 9 }, { 9, 8 }, { 10, 10 } } },
+	{ "Crosstown", "One side of the city to the other.", { 26, 35, 56 }, { { 3, 1 }, { 3, 5 }, { 3, 8 }, { 3, 10 } } },
+	{ "Downhill All the Way", "North edge to south edge.", { 38, 51, 82 }, { { 1, 4 }, { 4, 4 }, { 7, 3 }, { 10, 4 } } },
+	{ "Thin Air", "Ride the vents to the highest roof.", { 25, 34, 54 }, { { 6, 6 }, { 5, 8 }, { 3, 9 }, { 3, 8 } } },
+	{ "The Long Night", "Four districts, one lap.", { 75, 100, 160 }, { { 5, 3 }, { 2, 3 }, { 3, 7 }, { 7, 8 }, { 8, 3 }, { 4, 2 } } },
+} do
+	local nodes = {}
+	for k, at in t[4] do
+		nodes[k] = City.at(at[1], at[2], at[3])
+	end
+	local trial = {
+		id = 10 + i,
+		name = t[1],
+		blurb = t[2],
+		medals = { gold = t[3][1], silver = t[3][2], bronze = t[3][3] },
+		city = City,
+		origin = nodes[1].pos,
+		nodes = nodes,
+		goal = nodes[#nodes].pos,
+		sparks = {},
+		checkpoints = {},
+		killY = City.killY,
+	}
+	for k = 1, #nodes - 1 do
+		local way = nodes[k + 1].pos - nodes[k].pos
+		trial.checkpoints[k] = { pos = nodes[k].pos, face = Vector3.new(way.X, 0, way.Z).Unit, hint = if k == 1 then t[2] else nil }
+	end
+	City.trials[i] = trial
+end
+
+-- The quickest links through every gate of a trial.
+function City.route(trial)
+	local all = {}
+	for k = 1, #trial.nodes - 1 do
+		for _, l in City.path(trial.nodes[k], trial.nodes[k + 1]) do
+			table.insert(all, l)
+		end
+	end
+	return all
+end
+
+return City
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="4">
+        <Properties>
           <string name="Name">Flow</string>
           <string name="Source"><![CDATA[-- Style scoring. Different moves in quick succession build a chain, and the chain
 -- multiplies what each move is worth. Pure rules, no Roblox services.
@@ -84,7 +588,7 @@ return Flow
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="4">
+      <Item class="ModuleScript" referent="5">
         <Properties>
           <string name="Name">Levels</string>
           <string name="Source"><![CDATA[-- Course data. Everything is written in course coordinates: f = forward (-Z),
@@ -412,7 +916,7 @@ return Levels
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="5">
+      <Item class="ModuleScript" referent="6">
         <Properties>
           <string name="Name">Motor</string>
           <string name="Source"><![CDATA[-- First-person free-running controller. Call step(dt, input) at a fixed rate.
@@ -784,8 +1288,12 @@ function Motor:stepGround(dt, input)
 			self.vel = flat(self.vel)
 			self:stick()
 			return
+		elseif align < -0.2 then
+			-- Stopped: set off the new way. Steering alone can't turn exactly round.
+			dir, align = wish, 1
+		else
+			dir, align = steer(dir, wish, T.turnRate * dt)
 		end
-		dir, align = steer(dir, wish, T.turnRate * dt)
 		if align < 0.9 then
 			speed = math.max(speed - (1 - align) * 50 * dt, 0)
 		end
@@ -1063,7 +1571,7 @@ return Motor
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="6">
+      <Item class="ModuleScript" referent="7">
         <Properties>
           <string name="Name">Progress</string>
           <string name="Source"><![CDATA[-- Ranks, daily jobs, streaks and outfits. Pure rules: the server applies them to a
@@ -1074,7 +1582,7 @@ local Progress = {}
 local DAY = 86400
 
 -- Every run pays something, so there is always progress to see.
-Progress.Pay = { finish = 50, best = 30, spark = 40, job = 80, allJobs = 100, race = 40, racePerRival = 15, friend = 15 }
+Progress.Pay = { hideout = 60, finish = 50, best = 30, spark = 40, job = 80, allJobs = 100, race = 40, racePerRival = 15, friend = 15 }
 Progress.MedalPay = { gold = 60, silver = 40, bronze = 20 }
 
 local function rgb(r, g, b)
@@ -1094,6 +1602,7 @@ Progress.Outfits = {
 	{ id = "nightglass", name = "Nightglass", rank = 20, jacket = rgb(10, 10, 16), accent = rgb(200, 255, 250) },
 	{ id = "tinmoth", name = "Tin Moth", sparks = 15, jacket = rgb(112, 116, 128), accent = rgb(190, 120, 255) },
 	{ id = "stormchaser", name = "Stormchaser", streak = 7, jacket = rgb(44, 52, 88), accent = rgb(255, 255, 255) },
+	{ id = "cartographer", name = "Cartographer", trials = 8, jacket = rgb(30, 60, 62), accent = rgb(255, 232, 150) },
 }
 
 Progress.Jobs = {
@@ -1105,12 +1614,13 @@ Progress.Jobs = {
 	{ id = "roll", text = "Roll out of %d long drops", goal = 3 },
 	{ id = "zip", text = "Ride %d cables", goal = 4 },
 	{ id = "medals", text = "Earn %d medals", goal = 2 },
+	{ id = "trials", text = "Finish %d time trials in the city", goal = 3 },
 	{ id = "flow", text = "Score %d flow in one run", goal = 900, single = true },
 	{ id = "chain", text = "Chain %d different moves", goal = 8, single = true },
 }
 
 function Progress.new()
-	return { xp = 0, runs = 0, bests = {}, flow = {}, sparks = {}, outfit = "signal", stormchaser = false, streak = { day = 0, count = 0 }, jobs = { day = 0, have = {}, paid = {} } }
+	return { xp = 0, runs = 0, bests = {}, flow = {}, sparks = {}, hideouts = { ["1"] = true }, outfit = "signal", stormchaser = false, streak = { day = 0, count = 0 }, jobs = { day = 0, have = {}, paid = {} } }
 end
 
 -- Saved data may be old or damaged; keep what fits and fill in the rest.
@@ -1163,6 +1673,31 @@ function Progress.sparkCount(profile)
 	return n
 end
 
+-- The city's time trials have ids from 11 to 18.
+function Progress.trialCount(profile)
+	local n = 0
+	for id = 11, 18 do
+		n += if profile.bests[tostring(id)] then 1 else 0
+	end
+	return n
+end
+
+-- Something found in the open city: a spark or a hideout, by number. Kept at once.
+-- Returns the XP it paid, or nil if it was already known.
+function Progress.found(profile, kind, i)
+	local set, key = profile.hideouts, tostring(i)
+	if kind == "spark" then
+		profile.sparks["10"] = profile.sparks["10"] or {}
+		set = profile.sparks["10"]
+	end
+	if set[key] then
+		return nil
+	end
+	set[key] = true
+	profile.xp += Progress.Pay[kind]
+	return Progress.Pay[kind]
+end
+
 -- Three jobs, the same for everyone on a given day.
 function Progress.jobsFor(day)
 	local pool, picked, seed = table.clone(Progress.Jobs), {}, day * 7919 + 17
@@ -1176,6 +1711,8 @@ end
 function Progress.unlocked(profile, outfit)
 	if outfit.sparks then
 		return Progress.sparkCount(profile) >= outfit.sparks
+	elseif outfit.trials then
+		return Progress.trialCount(profile) >= outfit.trials
 	elseif outfit.streak then
 		return profile.streak.count >= outfit.streak or profile.stormchaser == true
 	end
@@ -1257,7 +1794,7 @@ function Progress.finish(profile, level, report, day)
 	end
 
 	local have, paid, done = profile.jobs.have, profile.jobs.paid, 0
-	local amounts = { runs = 1, medals = if medal then 1 else 0, flow = report.flow, chain = report.chain }
+	local amounts = { runs = 1, trials = if level.city then 1 else 0, medals = if medal then 1 else 0, flow = report.flow, chain = report.chain }
 	for _, job in Progress.jobsFor(day) do
 		local amount = amounts[job.id] or report.counts[job.id] or 0
 		have[job.id] = math.min(if job.single then math.max(have[job.id] or 0, amount) else (have[job.id] or 0) + amount, job.goal)
@@ -1280,7 +1817,26 @@ return Progress
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="7">
+      <Item class="ModuleScript" referent="8">
+        <Properties>
+          <string name="Name">Runs</string>
+          <string name="Source"><![CDATA[-- Everything that can be run against the clock, by id: the three courses and the
+-- city's time trials.
+local City = require(script.Parent.City)
+local Levels = require(script.Parent.Levels)
+
+local Runs = { courses = Levels, trials = City.trials, byId = {} }
+for _, list in { Levels, City.trials } do
+	for _, level in ipairs(list) do
+		Runs.byId[level.id] = level
+	end
+end
+
+return Runs
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="9">
         <Properties>
           <string name="Name">Track</string>
           <string name="Source"><![CDATA[-- A recorded run: ten positions a second, packed into a short string so it can be
@@ -1352,7 +1908,7 @@ return Track
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="8">
+      <Item class="ModuleScript" referent="10">
         <Properties>
           <string name="Name">World</string>
           <string name="Source"><![CDATA[-- Collision world made of oriented boxes. It uses only Vector3/CFrame maths, so
@@ -1363,8 +1919,16 @@ World.__index = World
 
 local EPS = 1e-6
 
+-- Boxes are filed by the squares of ground they stand over, so a city costs no more
+-- to run through than a single course.
+local CELL = 20
+
+local function key(i, k)
+	return i * 65536 + k
+end
+
 function World.new(boxes)
-	local solids, drafts = {}, {}
+	local solids, drafts, cells = {}, {}, {}
 	for _, b in boxes do
 		local entry = {
 			cf = b.cf,
@@ -1377,9 +1941,22 @@ function World.new(boxes)
 			table.insert(drafts, entry)
 		elseif b.solid ~= false then
 			table.insert(solids, entry)
+			entry.order = #solids
+			-- Extent of the turned box along world X and Z.
+			local h = entry.half
+			local x, y, z = b.cf:VectorToWorldSpace(Vector3.new(h.X, 0, 0)), b.cf:VectorToWorldSpace(Vector3.new(0, h.Y, 0)), b.cf:VectorToWorldSpace(Vector3.new(0, 0, h.Z))
+			local ex = math.abs(x.X) + math.abs(y.X) + math.abs(z.X)
+			local ez = math.abs(x.Z) + math.abs(y.Z) + math.abs(z.Z)
+			for i = (entry.pos.X - ex) // CELL, (entry.pos.X + ex) // CELL do
+				for k = (entry.pos.Z - ez) // CELL, (entry.pos.Z + ez) // CELL do
+					local id = key(i, k)
+					cells[id] = cells[id] or {}
+					table.insert(cells[id], entry)
+				end
+			end
 		end
 	end
-	return setmetatable({ solids = solids, drafts = drafts }, World)
+	return setmetatable({ solids = solids, drafts = drafts, cells = cells, stamp = 0 }, World)
 end
 
 local function distanceTo(box, p)
@@ -1390,15 +1967,35 @@ local function distanceTo(box, p)
 	return math.sqrt(x * x + y * y + z * z)
 end
 
+local function byOrder(a, b)
+	return a.order < b.order
+end
+
 -- Solid boxes within `r` of `p`.
 function World:near(p, r)
 	local out = {}
-	for _, b in self.solids do
-		if (b.pos - p).Magnitude <= b.radius + r and distanceTo(b, p) <= r then
-			table.insert(out, b)
+	self.stamp += 1
+	local stamp = self.stamp
+	for i = (p.X - r) // CELL, (p.X + r) // CELL do
+		for k = (p.Z - r) // CELL, (p.Z + r) // CELL do
+			for _, b in self.cells[key(i, k)] or {} do
+				if b.stamp ~= stamp then
+					b.stamp = stamp
+					if (b.pos - p).Magnitude <= b.radius + r and distanceTo(b, p) <= r then
+						table.insert(out, b)
+					end
+				end
+			end
 		end
 	end
+	-- Same order every time, whichever square a box was found in.
+	table.sort(out, byOrder)
 	return out
+end
+
+-- Everything standing over or under a point, for straight-down rays.
+function World:column(p)
+	return self.cells[key(p.X // CELL, p.Z // CELL)] or {}
 end
 
 function World:inUpdraft(p)
@@ -1488,31 +2085,31 @@ return World
       </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="9">
+  <Item class="ServerScriptService" referent="11">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="Folder" referent="10">
+    <Item class="Folder" referent="12">
       <Properties>
         <string name="Name">Server</string>
       </Properties>
-      <Item class="ModuleScript" referent="11">
+      <Item class="ModuleScript" referent="13">
         <Properties>
           <string name="Name">Board</string>
-          <string name="Source"><![CDATA[-- Fastest times on each course, across every server when the place is published
+          <string name="Source"><![CDATA[-- Fastest times on each course and time trial, across every server when the place is published
 -- and among the players here when it is not.
 local DataStoreService = game:GetService("DataStoreService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
-local Levels = require(ReplicatedStorage.Shared.Levels)
+local Runs = require(ReplicatedStorage.Shared.Runs)
 local Profiles = require(script.Parent.Profiles)
 
 local Board = {}
 local SIZE, FRESH = 10, 60
 local stores, cache, names, busy = {}, {}, {}, {}
 
-for id in ipairs(Levels) do
+for id in Runs.byId do
 	local ok, store = pcall(DataStoreService.GetOrderedDataStore, DataStoreService, "Times_v1_" .. id)
 	stores[id] = if ok then store else nil
 end
@@ -1587,7 +2184,7 @@ return Board
 ]]></string>
         </Properties>
       </Item>
-      <Item class="Script" referent="12">
+      <Item class="Script" referent="14">
         <Properties>
           <string name="Name">Main</string>
           <token name="RunContext">0</token>
@@ -1598,8 +2195,10 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage.Shared
 local Flow = require(Shared.Flow)
+local City = require(Shared.City)
 local Levels = require(Shared.Levels)
 local Progress = require(Shared.Progress)
+local Runs = require(Shared.Runs)
 local Track = require(Shared.Track)
 local Board = require(script.Parent.Board)
 local Profiles = require(script.Parent.Profiles)
@@ -1626,6 +2225,7 @@ local getProfile = remote("RemoteFunction", "GetProfile")
 local getBoard = remote("RemoteFunction", "GetBoard")
 local getGhost = remote("RemoteFunction", "GetGhost")
 local wear = remote("RemoteFunction", "Wear")
+local found = remote("RemoteFunction", "Found")
 
 -- Somewhere for characters to appear before the client takes over. Each client
 -- builds the scenery itself.
@@ -1698,14 +2298,14 @@ local function view(player, profile)
 end
 
 startRun.OnServerEvent:Connect(function(player, id)
-	if type(id) == "number" and Levels[id] then
+	if type(id) == "number" and Runs.byId[id] then
 		Races.quit(player)
 		runs[player] = { level = id, startedAt = os.clock() }
 	end
 end)
 
 finishRun.OnServerInvoke = function(player, id, time, report)
-	local level = type(id) == "number" and Levels[id]
+	local level = type(id) == "number" and Runs.byId[id]
 	if not level or type(time) ~= "number" or time ~= time or type(report) ~= "table" then
 		return nil
 	end
@@ -1754,12 +2354,12 @@ getProfile.OnServerInvoke = function(player)
 end
 
 getBoard.OnServerInvoke = function(_, id)
-	return if type(id) == "number" and Levels[id] then Board.get(id) else nil
+	return if type(id) == "number" and Runs.byId[id] then Board.get(id) else nil
 end
 
 local topGhosts = {} -- [level] = { userId, time, text }
 getGhost.OnServerInvoke = function(player, id, who)
-	if type(id) ~= "number" or not Levels[id] then
+	if type(id) ~= "number" or not Runs.byId[id] then
 		return nil
 	end
 	if who ~= "top" then
@@ -1775,6 +2375,30 @@ getGhost.OnServerInvoke = function(player, id, who)
 		topGhosts[id] = held
 	end
 	return held.text
+end
+
+-- Sparks and hideouts in the open city are kept the moment they are touched, as long
+-- as the runner's character really is about there.
+found.OnServerInvoke = function(player, kind, i)
+	local list = if kind == "spark" then City.sparks elseif kind == "hideout" then City.hideouts else nil
+	local item = list and type(i) == "number" and list[i]
+	local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+	if not item or not root then
+		return nil
+	end
+	local pos = if kind == "spark" then item else item.pos
+	local profile = Profiles.get(player)
+	if not profile or (root.Position - pos).Magnitude > 60 then
+		return nil
+	end
+	local xp = Progress.found(profile, kind, i)
+	if xp then
+		Profiles.touch(player)
+		showStats(player, profile)
+	end
+	local result = view(player, profile)
+	result.xp = xp
+	return result
 end
 
 -- Outfits ---------------------------------------------------------------
@@ -1879,7 +2503,7 @@ end)
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="13">
+      <Item class="ModuleScript" referent="15">
         <Properties>
           <string name="Name">Profiles</string>
           <string name="Source"><![CDATA[-- Saved progress. A profile that could not be read is never written back, so a
@@ -2037,7 +2661,7 @@ return Profiles
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="14">
+      <Item class="ModuleScript" referent="16">
         <Properties>
           <string name="Name">Races</string>
           <string name="Source"><![CDATA[-- Races between the players in a server. One at a time: it opens, runners join,
@@ -2159,20 +2783,20 @@ return Races
       </Item>
     </Item>
   </Item>
-  <Item class="StarterPlayer" referent="15">
+  <Item class="StarterPlayer" referent="17">
     <Properties>
       <string name="Name">StarterPlayer</string>
       <bool name="EnableMouseLockOption">false</bool>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="16">
+    <Item class="StarterPlayerScripts" referent="18">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="Folder" referent="17">
+      <Item class="Folder" referent="19">
         <Properties>
           <string name="Name">Client</string>
         </Properties>
-        <Item class="ModuleScript" referent="18">
+        <Item class="ModuleScript" referent="20">
           <Properties>
             <string name="Name">Audio</string>
             <string name="Source"><![CDATA[-- Sounds that ship inside the Roblox client, so nothing needs uploading.
@@ -2251,7 +2875,7 @@ return Audio
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="19">
+        <Item class="ModuleScript" referent="21">
           <Properties>
             <string name="Name">Body</string>
             <string name="Source"><![CDATA[-- Takes the Roblox character over: no Humanoid physics, just a body that is
@@ -2380,7 +3004,7 @@ return Body
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="20">
+        <Item class="ModuleScript" referent="22">
           <Properties>
             <string name="Name">Controls</string>
             <string name="Source"><![CDATA[-- Keyboard, gamepad and touch input, gathered into one table per frame.
@@ -2388,7 +3012,7 @@ local GuiService = game:GetService("GuiService")
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 
-local Controls = { onRespawn = nil, onRestart = nil, onMenu = nil, onRace = nil }
+local Controls = { onRespawn = nil, onRestart = nil, onMenu = nil, onRace = nil, onUse = nil }
 
 local KEYS = {
 	[Enum.KeyCode.Space] = "jump",
@@ -2408,6 +3032,8 @@ local KEYS = {
 	[Enum.KeyCode.DPadDown] = "menu",
 	[Enum.KeyCode.J] = "race",
 	[Enum.KeyCode.DPadRight] = "race",
+	[Enum.KeyCode.E] = "use",
+	[Enum.KeyCode.ButtonR1] = "use",
 }
 
 local held = {} -- [action] = number of keys holding it
@@ -2422,6 +3048,7 @@ local function press(action)
 		elseif action == "restart" then Controls.onRestart
 		elseif action == "menu" then Controls.onMenu
 		elseif action == "race" then Controls.onRace
+		elseif action == "use" then Controls.onUse
 		else nil
 	if callback then
 		callback()
@@ -2573,7 +3200,7 @@ return Controls
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="21">
+        <Item class="ModuleScript" referent="23">
           <Properties>
             <string name="Name">Ghost</string>
             <string name="Source"><![CDATA[-- A see-through runner that replays a recorded run on the current course.
@@ -2651,7 +3278,7 @@ return Ghost
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="22">
+        <Item class="ModuleScript" referent="24">
           <Properties>
             <string name="Name">Graphics</string>
             <string name="Source"><![CDATA[-- Everything you see that is not the runner. Each client builds only the course
@@ -2661,6 +3288,7 @@ local Kit = require(script.Kit)
 local Rain = require(script.Rain)
 local Skyline = require(script.Skyline)
 local Sky = require(script.Sky)
+local Town = require(script.Town)
 local Traffic = require(script.Traffic)
 
 local Graphics = { tier = 3, tierNames = { "Low", "Medium", "High" }, Sky = Sky }
@@ -2671,15 +3299,27 @@ local current -- { level, root, detail, animators }
 local ticket = 0
 local clock = 0
 
+-- Fine trim is its own folder, so dropping it is instant.
+local function applyChunk(ctx)
+	ctx.detail.Parent = if Graphics.tier >= 2 then ctx.folder else nil
+	for _, light in ctx.lights do
+		light.Enabled = Graphics.tier >= 2
+	end
+end
+
 local function applyTier()
 	local tier = Graphics.tier
 	Rain.setTier(tier)
 	Sky.setTier(tier)
 	if current then
-		-- Fine trim is its own folder, so dropping it is instant.
 		current.detail.Parent = if tier >= 2 then current.root else nil
 		for _, light in current.lights do
 			light.Enabled = tier >= 2
+		end
+		if current.town then
+			for _, ctx in current.town.chunks do
+				applyChunk(ctx)
+			end
 		end
 	end
 end
@@ -2698,18 +3338,27 @@ end
 
 local function drop(built)
 	if built then
+		if built.town then
+			Town.close(built.town)
+		end
 		built.detail:Destroy()
 		built.root:Destroy()
 	end
 end
 
--- Builds the city for a course. Yields; returns false if another load replaced it.
-function Graphics.load(level)
+-- Builds the city for a course, or the open city around `at`. Yields; returns false
+-- if another load replaced it.
+function Graphics.load(level, at)
 	ticket += 1
 	local mine = ticket
+	level = level.city or level
 	if current and current.level == level then
+		if current.town then
+			Town.fill(current.town, at, Town.Near * 0.6)
+		end
 		return true
 	end
+	Kit.batch = 300
 	drop(current)
 	current = nil
 
@@ -2728,7 +3377,25 @@ function Graphics.load(level)
 	Kit.stop = function()
 		return mine ~= ticket
 	end
+	local town
 	local ok, err = pcall(function()
+		if level.plots then
+			town = Town.new(ctx, root, function(chunk, gone)
+				if not gone then
+					applyChunk(chunk)
+				end
+				if #chunk.drafts == 0 then
+					return
+				end
+				local drafts = {}
+				for _, c in town.chunks do
+					table.move(c.drafts, 1, #c.drafts, #drafts + 1, drafts)
+				end
+				Rain.setDrafts(drafts)
+			end)
+			Traffic.airship(ctx, level)
+			return
+		end
 		Course.build(ctx, level)
 		Skyline.build(ctx, level, level.origin.Y + STREET)
 		Traffic.airship(ctx, level)
@@ -2750,7 +3417,14 @@ function Graphics.load(level)
 	end
 	Rain.setDrafts(ctx.drafts)
 	root.Parent = workspace
-	current = { level = level, root = root, detail = ctx.detail, animators = animators, lights = lights }
+	current = { level = level, root = root, detail = ctx.detail, animators = animators, lights = lights, town = town }
+	if town then
+		-- From here on a stop would cut buildings short, and Town.close covers it.
+		Town.fill(town, at, Town.Near * 0.6)
+	end
+	if mine ~= ticket then
+		return false
+	end
 	applyTier()
 	return true
 end
@@ -2760,10 +3434,18 @@ function Graphics.update(dt, eye, look, vel, origin, world)
 	local step = math.min(dt, 0.1)
 	Rain.update(clock, step, eye, vel, world)
 	Sky.update(clock, step, eye, look)
-	Traffic.update(clock, step, eye, origin)
+	Traffic.update(clock, step, eye, origin, current ~= nil and current.town ~= nil)
 	if current then
 		for _, fn in current.animators do
 			fn(clock, step, eye)
+		end
+		if current.town then
+			for _, ctx in current.town.chunks do
+				for _, fn in ctx.animators do
+					fn(clock, step, eye)
+				end
+			end
+			Town.update(current.town, eye)
 		end
 	end
 end
@@ -2771,7 +3453,7 @@ end
 return Graphics
 ]]></string>
           </Properties>
-          <Item class="ModuleScript" referent="23">
+          <Item class="ModuleScript" referent="25">
             <Properties>
               <string name="Name">Course</string>
               <string name="Source"><![CDATA[-- Dresses the collision boxes of a course. Anything solid here fills its box,
@@ -3039,6 +3721,9 @@ local function cable(ctx, zip)
 	end)
 end
 
+-- The open city is put together from the same pieces.
+Course.puddle, Course.lamp, Course.wall, Course.rail, Course.duct, Course.slab, Course.fan, Course.cable = puddle, lamp, runWall, rail, duct, slab, fan, cable
+
 function Course.build(ctx, level)
 	local decks, props = 0, 0
 	for _, box in level.boxes do
@@ -3071,7 +3756,359 @@ return Course
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="24">
+          <Item class="ModuleScript" referent="26">
+            <Properties>
+              <string name="Name">Furniture</string>
+              <string name="Source"><![CDATA[-- What the solid objects on the city's roofs and in its rooms look like. Each one
+-- fills the box the runner collides with, so nothing is harder or softer than it looks.
+local Kit = require(script.Parent.Kit)
+
+local Furniture = {}
+
+local M = Enum.Material
+local C = Kit.Colors
+local function rgb(r, g, b)
+	return Color3.fromRGB(r, g, b)
+end
+local WOOD, LEAF, STEEL, CREAM = rgb(112, 76, 54), { rgb(46, 104, 66), rgb(66, 132, 78), rgb(36, 86, 74) }, rgb(96, 104, 124), rgb(176, 168, 158)
+local CLOTH = { rgb(108, 52, 78), rgb(46, 84, 108), rgb(74, 62, 118), rgb(58, 96, 84) }
+local GOODS = { rgb(168, 72, 82), rgb(70, 128, 150), rgb(188, 158, 92), rgb(92, 82, 142), rgb(86, 138, 104) }
+
+-- o.block / o.lit / o.trim(x, y, z, w, h, d, ...) place a piece with x and z measured
+-- from the middle, y from the floor. The front of the object is -Z. `trim` is fine
+-- detail, left out on low graphics.
+local draw = {}
+
+function draw.hut(o)
+	local w, h, d = o.w, o.h, o.d
+	o.block(0, h / 2, 0, w, h, d, o.style.wall, M.Concrete)
+	o.trim(0, h - 0.3, 0, w + 0.3, 0.6, d + 0.3, C.metal, M.Metal)
+	o.block(0, 3.4, -d / 2 - 0.04, 3.4, 6.8, 0.1, C.metal, M.Metal)
+	o.lit(0, 7.4, -d / 2 - 0.1, 3.4, 0.3, 0.2, o.neon)
+	o.trim(w * 0.3, 5, -d / 2 - 0.05, 1.8, 1.8, 0.1, C.dark)
+	o.trim(-w / 2 - 0.05, h * 0.5, 0, 0.1, h * 0.4, d * 0.5, C.dark)
+end
+
+function draw.cooler(o)
+	o.block(0, o.h / 2, 0, o.w, o.h, o.d, STEEL, M.Metal)
+	o.disc(0, o.h, 0, math.min(o.w, o.d) * 0.4, 0.1, C.dark)
+	o.trim(0, o.h + 0.06, 0, math.min(o.w, o.d) * 0.8, 0.06, 0.14, C.metal)
+	o.trim(0, o.h + 0.06, 0, 0.14, 0.06, math.min(o.w, o.d) * 0.8, C.metal)
+	for i = -1, 1 do
+		o.trim(0, o.h * (0.5 + i * 0.2), -o.d / 2 - 0.03, o.w * 0.8, 0.14, 0.06, C.dark)
+	end
+end
+
+local function plants(o, top, n)
+	for i = 1, n do
+		local s = Kit.between(o.rng, 1, 1.9)
+		local x = (i - (n + 1) / 2) * o.w / (n + 0.4)
+		o.trim(x, top + s * 0.3, Kit.between(o.rng, -0.2, 0.2) * o.d, s, s * 0.9, s, Kit.pick(o.rng, LEAF), M.Grass)
+	end
+end
+
+function draw.planter(o)
+	o.block(0, o.h / 2, 0, o.w, o.h, o.d, WOOD, M.WoodPlanks)
+	o.block(0, o.h, 0, o.w - 0.6, 0.12, o.d - 0.6, LEAF[3], M.Grass)
+	plants(o, o.h, math.floor(o.w / 2))
+	o.lit(0, 0.25, -o.d / 2 - 0.05, o.w * 0.9, 0.15, 0.1, Kit.Neon[4])
+end
+
+function draw.bench(o)
+	o.block(0, o.h - 0.25, 0, o.w, 0.5, o.d, WOOD, M.WoodPlanks)
+	for _, s in { -1, 1 } do
+		o.block(s * o.w * 0.38, (o.h - 0.5) / 2, 0, 0.6, o.h - 0.5, o.d * 0.9, C.metal, M.Metal)
+	end
+end
+
+function draw.crates(o)
+	o.block(0, o.h / 2, 0, o.w, o.h, o.d, rgb(66, 82, 96), M.CorrodedMetal)
+	for _, s in { -1, 1 } do
+		o.trim(0, o.h / 2, s * o.d * 0.3, o.w + 0.1, o.h + 0.1, 0.3, C.dark, M.Metal)
+	end
+	o.lit(0, o.h * 0.8, -o.d / 2 - 0.03, o.w * 0.4, 0.2, 0.06, o.neon)
+end
+
+function draw.solar(o)
+	o.block(0, o.h * 0.4, 0, o.w * 0.94, o.h * 0.8, o.d * 0.9, C.metal, M.Metal)
+	local glass = o.block(0, o.h - 0.15, 0, o.w, 0.3, o.d, rgb(26, 44, 92), M.Glass)
+	glass.Reflectance = 0.2
+	for i = -2, 2 do
+		o.trim(i * o.w / 5, o.h + 0.02, 0, 0.1, 0.05, o.d, C.metal)
+	end
+end
+
+function draw.sofa(o)
+	local cloth = Kit.pick(o.rng, CLOTH)
+	o.block(0, 0.75, 0, o.w, 1.5, o.d, cloth, M.Fabric)
+	o.block(0, o.h / 2, o.d * 0.36, o.w, o.h, o.d * 0.28, cloth, M.Fabric)
+	for _, s in { -1, 1 } do
+		o.block(s * (o.w / 2 - 0.4), 1.1, 0, 0.8, 2.2, o.d, cloth:Lerp(C.dark, 0.25), M.Fabric)
+		o.trim(s * o.w * 0.2, 1.7, -0.3, o.w * 0.36, 0.5, o.d * 0.6, cloth:Lerp(C.white, 0.15), M.Fabric)
+	end
+end
+
+function draw.table(o)
+	o.block(0, o.h - 0.15, 0, o.w, 0.3, o.d, WOOD, M.Wood)
+	o.block(0, (o.h - 0.3) / 2, 0, o.w * 0.3, o.h - 0.3, o.d * 0.3, C.metal, M.Metal)
+	o.disc(o.w * 0.25, o.h + 0.2, 0, 0.25, 0.4, CREAM)
+	o.trim(-o.w * 0.2, o.h + 0.06, 0, 1.2, 0.12, 0.9, C.dark)
+	o.lit(-o.w * 0.2, o.h + 0.14, 0, 1, 0.03, 0.7, Kit.Neon[2])
+end
+
+function draw.stall(o)
+	o.block(0, o.h / 2, 0, o.w, o.h, o.d, WOOD:Lerp(C.dark, 0.2), M.WoodPlanks)
+	o.lit(0, o.h * 0.5, -o.d / 2 - 0.06, o.w * 0.94, 0.25, 0.12, o.neon)
+	for i = -2, 2 do
+		o.trim(i * o.w * 0.19, o.h + 0.25, 0, o.w * 0.15, 0.5, o.d * 0.7, Kit.pick(o.rng, GOODS))
+	end
+end
+
+function draw.tank(o)
+	local r = math.min(o.w, o.d) / 2
+	o.block(0, 1, 0, o.w, 2, o.d, C.metal, M.Metal)
+	o.disc(0, o.h / 2 + 1, 0, r, o.h - 2, rgb(104, 96, 104), M.CorrodedMetal)
+	for _, y in { 0.35, 0.65, 0.95 } do
+		o.disc(0, o.h * y, 0, r + 0.12, 0.3, C.metal, M.Metal)
+	end
+	o.lit(0, o.h * 0.6, -r - 0.05, 1.6, 2.4, 0.2, o.neon)
+end
+
+function draw.container(o)
+	local paint = Kit.pick(o.rng, { rgb(122, 48, 58), rgb(40, 88, 112), rgb(64, 100, 78), rgb(92, 72, 126) })
+	o.block(0, o.h / 2, 0, o.w, o.h, o.d, paint, M.CorrodedMetal)
+	for _, s in { -1, 1 } do
+		for i = -2, 2 do
+			o.trim(i * o.w * 0.2, o.h / 2, s * (o.d / 2 + 0.05), 0.5, o.h * 0.9, 0.12, paint:Lerp(C.dark, 0.35), M.Metal)
+		end
+		o.trim(s * (o.w / 2 - 0.25), o.h / 2, 0, 0.6, o.h + 0.1, o.d + 0.15, C.metal, M.Metal)
+	end
+	o.lit(-o.w * 0.3, o.h * 0.75, -o.d / 2 - 0.13, 1.6, 0.5, 0.06, o.neon)
+end
+
+-- Indoors ----------------------------------------------------------------
+function draw.counter(o)
+	o.block(0, o.h / 2, 0, o.w, o.h - 0.4, o.d * 0.9, o.style.wall, M.SmoothPlastic)
+	o.block(0, o.h - 0.15, 0, o.w, 0.3, o.d, WOOD, M.Wood)
+	o.lit(0, o.h - 0.45, -o.d / 2, o.w, 0.15, 0.1, C.guide)
+	o.lit(0, o.h - 0.45, o.d / 2, o.w, 0.15, 0.1, C.guide)
+end
+
+function draw.wardrobe(o)
+	o.block(0, o.h / 2, 0, o.w, o.h, o.d, WOOD, M.Wood)
+	for i = -1, 1 do
+		o.trim(i * o.w * 0.33, o.h / 2, -o.d / 2 - 0.04, o.w * 0.31, o.h * 0.94, 0.08, WOOD:Lerp(C.white, 0.12), M.Wood)
+		o.trim(i * o.w * 0.33 + o.w * 0.12, o.h / 2, -o.d / 2 - 0.12, 0.12, 0.9, 0.12, C.metal)
+	end
+end
+
+function draw.kitchen(o)
+	o.block(0, o.h / 2, 0, o.w, o.h, o.d, CREAM:Lerp(C.metal, 0.4))
+	o.block(0, o.h - 0.1, 0, o.w, 0.2, o.d + 0.1, C.dark, M.Marble)
+	for i = -1, 1 do
+		o.trim(i * o.w * 0.32, o.h * 0.45, -o.d / 2 - 0.04, o.w * 0.3, o.h * 0.75, 0.08, CREAM)
+	end
+	o.disc(-o.w * 0.25, o.h + 0.4, 0, 0.6, 0.8, STEEL, M.Metal)
+	o.disc(o.w * 0.2, o.h + 0.05, 0, 0.7, 0.1, Kit.Neon[5], M.Neon)
+	o.lit(0, 7, o.d / 2 - 0.2, o.w * 0.9, 0.2, 0.3, Kit.Windows[1])
+end
+
+function draw.bed(o)
+	local cloth = Kit.pick(o.rng, CLOTH)
+	o.block(0, o.h * 0.3, 0, o.w, o.h * 0.6, o.d, WOOD, M.Wood)
+	o.block(0, o.h * 0.8, 0, o.w - 0.3, o.h * 0.4, o.d - 0.3, CREAM, M.Fabric)
+	o.block(-o.w * 0.15, o.h * 0.82, 0, o.w * 0.66, o.h * 0.42, o.d - 0.1, cloth, M.Fabric)
+	o.trim(o.w * 0.36, o.h, 0, o.w * 0.18, 0.4, o.d * 0.7, C.white, M.Fabric)
+end
+
+function draw.lockers(o)
+	o.block(0, o.h / 2, 0, o.w, o.h, o.d, rgb(54, 86, 104), M.Metal)
+	for i = 0, 4 do
+		local x = (i - 2) * o.w / 5
+		o.trim(x, o.h / 2, -o.d / 2 - 0.04, o.w / 5 - 0.2, o.h * 0.94, 0.08, rgb(70, 108, 128), M.Metal)
+		o.lit(x + o.w * 0.06, o.h * 0.6, -o.d / 2 - 0.1, 0.2, 0.2, 0.1, if i % 2 == 0 then Kit.Neon[4] else C.red)
+	end
+end
+
+function draw.screens(o)
+	o.block(0, o.h / 2, 0, o.w, o.h, o.d, C.metal, M.Metal)
+	for i = -1, 1 do
+		o.block(i * o.w * 0.31, o.h + 1.7, o.d * 0.2, o.w * 0.28, 2.3, 0.3, C.dark)
+		o.lit(i * o.w * 0.31, o.h + 1.7, o.d * 0.2 - 0.18, o.w * 0.25, 2, 0.06, Kit.Neon[(i + 2) % 3 + 1]:Lerp(C.dark, 0.35))
+	end
+	o.trim(0, o.h + 0.1, -o.d * 0.2, o.w * 0.5, 0.15, 0.9, C.dark)
+end
+
+local function goods(o, rows, n)
+	for row = 1, rows do
+		local y = (row - 0.5) * o.h / rows
+		o.block(0, row * o.h / rows - 0.12, 0, o.w, 0.24, o.d, C.metal, M.Metal)
+		for i = 1, n do
+			if Kit.chance(o.rng, 0.75) then
+				local tall = Kit.between(o.rng, 0.35, 0.75) * o.h / rows
+				o.trim((i - (n + 1) / 2) * o.w / (n + 0.2), y - o.h / rows / 2 + tall / 2, -0.1, o.w / (n + 1.5), tall, o.d * 0.7, Kit.pick(o.rng, GOODS))
+			end
+		end
+	end
+end
+
+function draw.shelves(o)
+	o.block(0, o.h / 2, o.d / 2 - 0.1, o.w, o.h, 0.2, C.dark)
+	for _, s in { -1, 1 } do
+		o.block(s * (o.w / 2 - 0.1), o.h / 2, 0, 0.2, o.h, o.d, C.metal, M.Metal)
+	end
+	goods(o, 4, 5)
+end
+
+function draw.cabinet(o)
+	o.block(0, o.h / 2, 0, o.w, o.h, o.d, STEEL, M.Metal)
+	for i = -1, 1 do
+		for _, y in { 0.28, 0.72 } do
+			o.trim(i * o.w * 0.32, o.h * y, -o.d / 2 - 0.04, o.w * 0.3, o.h * 0.4, 0.08, STEEL:Lerp(C.white, 0.15), M.Metal)
+		end
+	end
+	plants(o, o.h, 2)
+end
+
+function draw.desk(o)
+	o.block(0, o.h - 0.15, 0, o.w, 0.3, o.d, WOOD, M.Wood)
+	for _, s in { -1, 1 } do
+		o.block(s * (o.w / 2 - 0.9), (o.h - 0.3) / 2, 0, 1.8, o.h - 0.3, o.d * 0.9, STEEL, M.Metal)
+	end
+	o.block(0, o.h * 0.5, o.d * 0.4, o.w * 0.6, o.h * 0.7, 0.2, STEEL, M.Metal)
+	o.block(0.4, o.h + 1.2, o.d * 0.2, 3, 1.8, 0.2, C.dark)
+	o.lit(0.4, o.h + 1.2, o.d * 0.2 - 0.12, 2.8, 1.6, 0.05, Kit.pick(o.rng, Kit.Windows))
+	o.trim(0.4, o.h + 0.05, -o.d * 0.15, 2, 0.1, 0.8, C.dark)
+end
+
+function draw.painting(o)
+	o.block(0, o.h / 2, 0, o.w, o.h, o.d, rgb(206, 204, 214))
+	o.block(0, o.h * 0.56, -o.d / 2 - 0.05, o.w * 0.72, o.h * 0.6, 0.12, C.dark)
+	for i = 1, 5 do
+		local w, h = Kit.between(o.rng, 1, 4), Kit.between(o.rng, 0.6, 2.6)
+		o.lit(Kit.between(o.rng, -0.2, 0.2) * o.w, o.h * 0.56 + Kit.between(o.rng, -0.14, 0.14) * o.h, -o.d / 2 - 0.12 - i * 0.01, w, h, 0.04, Kit.pick(o.rng, Kit.Neon):Lerp(C.dark, 0.3))
+	end
+end
+
+function draw.plinth(o)
+	o.block(0, o.h / 2, 0, o.w, o.h, o.d, rgb(214, 212, 220), M.Marble)
+	local c = Kit.pick(o.rng, Kit.Neon)
+	o.disc(0, o.h + 0.8, 0, 0.5, 1.6, C.metal, M.Metal)
+	local top = o.lit(0, o.h + 2.2, 0, 1.3, 1.3, 1.3, c)
+	top.CFrame *= CFrame.Angles(0.6, 0.7, 0.3)
+end
+
+function draw.trellis(o)
+	o.block(0, o.h / 2, 0, o.w, o.h, o.d * 0.5, LEAF[3], M.Grass)
+	o.block(0, 0.8, 0, o.w, 1.6, o.d, WOOD, M.WoodPlanks)
+	for _ = 1, 12 do
+		o.trim(Kit.between(o.rng, -0.45, 0.45) * o.w, Kit.between(o.rng, 2, o.h - 0.8), -o.d * 0.3, Kit.between(o.rng, 1, 2.2), Kit.between(o.rng, 1, 2), 0.8, Kit.pick(o.rng, LEAF), M.Grass)
+	end
+	o.lit(0, o.h - 0.2, -o.d * 0.4, o.w, 0.2, 0.3, rgb(214, 120, 255))
+end
+
+function draw.washers(o)
+	local n = math.floor(o.w / 2.3)
+	o.block(0, o.h / 2, 0, o.w, o.h, o.d, CREAM:Lerp(C.metal, 0.3))
+	for i = 1, n do
+		local x = (i - (n + 1) / 2) * o.w / n
+		for _, s in { -1, 1 } do
+			o.tube(x, o.h * 0.45, s * (o.d / 2 + 0.03), 0.8, 0.12, C.metal)
+			o.tube(x, o.h * 0.45, s * (o.d / 2 + 0.07), 0.6, 0.12, rgb(40, 84, 120), M.Glass)
+			o.trim(x, o.h * 0.86, s * (o.d / 2 + 0.03), 1.4, 0.3, 0.08, Kit.Neon[2], M.Neon)
+		end
+	end
+end
+
+function draw.rack(o)
+	o.block(0, o.h / 2, 0, o.w, o.h, o.d, C.dark, M.Metal)
+	for i = 0, 2 do
+		local x = (i - 1) * o.w / 3
+		o.trim(x, o.h / 2, -o.d / 2 - 0.03, o.w / 3 - 0.3, o.h * 0.95, 0.08, C.metal, M.Metal)
+		for row = 1, 6 do
+			o.lit(x + Kit.between(o.rng, -0.1, 0.1) * o.w, row * o.h / 7, -o.d / 2 - 0.1, Kit.between(o.rng, 0.4, 1.4), 0.14, 0.06, if Kit.chance(o.rng, 0.8) then Kit.Neon[2] else Kit.Neon[4])
+		end
+	end
+end
+
+function draw.workbench(o)
+	o.block(0, o.h - 0.2, 0, o.w, 0.4, o.d, WOOD, M.WoodPlanks)
+	o.block(0, (o.h - 0.4) / 2, 0, o.w * 0.9, o.h - 0.4, o.d * 0.7, rgb(118, 50, 54), M.Metal)
+	for i = -2, 2 do
+		o.trim(i * o.w * 0.18, o.h + 0.2, Kit.between(o.rng, -0.2, 0.2) * o.d, Kit.between(o.rng, 0.4, 1.1), 0.4, Kit.between(o.rng, 0.4, 1.1), STEEL, M.Metal)
+	end
+end
+
+function draw.engine(o)
+	o.block(0, 0.4, 0, o.w, 0.8, o.d, C.metal, M.DiamondPlate)
+	o.block(0, o.h * 0.5, 0, o.w * 0.8, o.h * 0.7, o.d * 0.75, STEEL, M.Metal)
+	o.tube(0, o.h * 0.6, 0, o.h * 0.36, o.d, C.metal, M.Metal)
+	o.block(0, o.h - 0.3, 0, o.w * 0.9, 0.6, o.d * 0.5, C.metal, M.Metal)
+	o.tube(0, o.h * 0.6, -o.d / 2, o.h * 0.22, 0.1, Kit.Neon[3], M.Neon)
+end
+
+function draw.cabinets(o)
+	local n = math.max(math.floor(o.w / 2.6), 1)
+	for i = 1, n do
+		local x, c = (i - (n + 1) / 2) * o.w / n, Kit.Neon[i % #Kit.Neon + 1]
+		local w = o.w / n - 0.2
+		o.block(x, o.h / 2, o.d * 0.1, w, o.h, o.d * 0.8, C.dark:Lerp(c, 0.18))
+		o.block(x, o.h * 0.22, 0, w, o.h * 0.44, o.d, C.dark:Lerp(c, 0.1))
+		o.lit(x, o.h * 0.62, -o.d * 0.31, w * 0.8, o.h * 0.24, 0.1, c:Lerp(C.dark, 0.35))
+		o.lit(x, o.h * 0.9, -o.d * 0.31, w * 0.9, o.h * 0.1, 0.1, c)
+		o.trim(x, o.h * 0.45, -o.d * 0.4, w * 0.5, 0.15, 0.3, C.white)
+	end
+end
+
+function draw.booth(o)
+	local cloth = Kit.pick(o.rng, CLOTH)
+	for _, s in { -1, 1 } do
+		o.block(s * (o.w / 2 - 0.9), 0.8, 0, 1.8, 1.6, o.d, cloth, M.Fabric)
+		o.block(s * (o.w / 2 - 0.3), o.h / 2, 0, 0.6, o.h, o.d, cloth, M.Fabric)
+	end
+	o.block(0, o.h - 0.5, 0, o.w * 0.4, 0.3, o.d * 0.9, WOOD, M.Wood)
+	o.block(0, (o.h - 0.6) / 2, 0, 0.6, o.h - 0.6, 0.6, C.metal, M.Metal)
+	for _, z in { -0.2, 0.25 } do
+		o.disc(0, o.h - 0.15, z * o.d, 0.5, 0.4, Kit.pick(o.rng, GOODS))
+	end
+end
+
+-- Draws the object that fills `box`, with its front towards `centre`.
+function Furniture.build(ctx, box, style, centre)
+	local s, cf = box.size, box.cf
+	local to = centre - cf.Position
+	local wide = s.X >= s.Z
+	local turn = if wide then (if to.Z < 0 then 0 else math.pi) else (if to.X < 0 then math.pi / 2 else -math.pi / 2)
+	local foot = cf * CFrame.new(0, -s.Y / 2, 0) * CFrame.Angles(0, turn, 0)
+	local o = { w = if wide then s.X else s.Z, h = s.Y, d = if wide then s.Z else s.X, rng = ctx.rng, style = style, neon = Kit.pick(ctx.rng, style.neon) }
+	local function at(x, y, z)
+		return foot * CFrame.new(x, y, z)
+	end
+	function o.block(x, y, z, w, h, d, color, material)
+		return Kit.part(ctx.base, "Item", at(x, y, z), Vector3.new(w, h, d), color, material)
+	end
+	function o.trim(x, y, z, w, h, d, color, material)
+		return Kit.part(ctx.detail, "ItemTrim", at(x, y, z), Vector3.new(w, h, d), color, material)
+	end
+	function o.lit(x, y, z, w, h, d, color)
+		return Kit.glow(ctx.base, "ItemGlow", at(x, y, z), Vector3.new(w, h, d), color)
+	end
+	-- Upright and lying-forward cylinders.
+	function o.disc(x, y, z, r, h, color, material)
+		return Kit.column(ctx.base, "Item", at(x, y, z), r, h, color, material)
+	end
+	function o.tube(x, y, z, r, len, color, material)
+		return Kit.tube(ctx.base, "Item", at(x, y, z) * CFrame.Angles(0, math.pi / 2, 0), r, len, color, material)
+	end
+	(draw[box.look] or draw.crates)(o)
+end
+
+Furniture.draw = draw
+return Furniture
+]]></string>
+            </Properties>
+          </Item>
+          <Item class="ModuleScript" referent="27">
             <Properties>
               <string name="Name">Kit</string>
               <string name="Source"><![CDATA[-- Small helpers every scenery module builds with. Parts are decoration only:
@@ -3108,10 +4145,12 @@ Kit.Windows = {
 -- the player has already moved on to another course.
 local made = 0
 Kit.stop = nil
+Kit.batch = 300
 
 local function count()
 	made += 1
-	if made % 300 == 0 then
+	if made >= Kit.batch then
+		made = 0
 		task.wait()
 		if Kit.stop and Kit.stop() then
 			error("build cancelled", 0)
@@ -3230,7 +4269,7 @@ return Kit
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="25">
+          <Item class="ModuleScript" referent="28">
             <Properties>
               <string name="Name">Rain</string>
               <string name="Source"><![CDATA[-- Rain as real streaks that fall, hit the course and splash. Made of parts on
@@ -3302,7 +4341,7 @@ end
 
 -- Where a drop at `pos` will stop: the first course surface below it.
 local function floorBelow(world, pos, depth)
-	local hit = World.ray(world:near(pos + DOWN * depth / 2, depth / 2 + 1), pos, DOWN, depth)
+	local hit = World.ray(world:column(pos), pos, DOWN, depth)
 	return hit and hit.point.Y
 end
 
@@ -3384,7 +4423,7 @@ return Rain
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="26">
+          <Item class="ModuleScript" referent="29">
             <Properties>
               <string name="Name">Signs</string>
               <string name="Source"><![CDATA[-- Lit signs, video screens and holograms. Every brand here is made up.
@@ -3612,7 +4651,7 @@ return Signs
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="27">
+          <Item class="ModuleScript" referent="30">
             <Properties>
               <string name="Name">Sky</string>
               <string name="Source"><![CDATA[-- Night lighting, storm clouds, screen effects and lightning.
@@ -3714,7 +4753,7 @@ return Sky
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="28">
+          <Item class="ModuleScript" referent="31">
             <Properties>
               <string name="Name">Skyline</string>
               <string name="Source"><![CDATA[-- The city around a course: detailed blocks along the route, simpler towers
@@ -3983,6 +5022,8 @@ local function clearance(level, x, z)
 	return best, side
 end
 
+Skyline.landmark = landmark
+
 function Skyline.build(ctx, level, ground)
 	local rng = ctx.rng
 	local lo, hi = Vector3.one * math.huge, Vector3.one * -math.huge
@@ -4025,7 +5066,425 @@ return Skyline
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="29">
+          <Item class="ModuleScript" referent="32">
+            <Properties>
+              <string name="Name">Town</string>
+              <string name="Source"><![CDATA[-- The open city's scenery. A plain shell of every building always stands; roofs, signs
+-- and rooms are only fitted out around the runner, a little each frame.
+local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Shared")
+local City = require(Shared:WaitForChild("City"))
+local Course = require(script.Parent.Course)
+local Furniture = require(script.Parent.Furniture)
+local Kit = require(script.Parent.Kit)
+local Signs = require(script.Parent.Signs)
+local Skyline = require(script.Parent.Skyline)
+
+local Town = {}
+
+local M = Enum.Material
+local C = Kit.Colors
+local NEAR, FAR = 190, 260 -- fitted out within NEAR of the runner, cleared beyond FAR
+
+local function rgb(r, g, b)
+	return Color3.fromRGB(r, g, b)
+end
+local N = Kit.Neon
+local STYLES = {
+	stacks = { wall = rgb(92, 72, 76), material = M.Brick, roof = rgb(70, 66, 82), neon = { N[4], N[1] }, windows = { 1, 2 } },
+	exchange = { wall = rgb(50, 62, 92), material = M.Metal, roof = rgb(56, 66, 92), neon = { N[2], N[3] }, windows = { 3, 4 } },
+	market = { wall = rgb(78, 58, 84), material = M.Concrete, roof = rgb(66, 60, 84), neon = { N[1], N[5] }, windows = { 1, 5 } },
+	yard = { wall = rgb(58, 74, 80), material = M.CorrodedMetal, roof = rgb(62, 70, 78), neon = { N[3], N[4] }, windows = { 2, 3 } },
+}
+local ROOMS = {
+	apartment = { wall = rgb(150, 124, 120), floor = rgb(118, 86, 66), material = M.WoodPlanks, light = rgb(255, 206, 150), rug = rgb(104, 50, 72) },
+	hideout = { wall = rgb(84, 104, 112), floor = rgb(70, 72, 84), material = M.Concrete, light = rgb(150, 240, 220), rug = rgb(40, 92, 98) },
+	office = { wall = rgb(122, 134, 158), floor = rgb(64, 74, 96), material = M.Fabric, light = rgb(206, 226, 255), rug = rgb(54, 62, 84) },
+	gallery = { wall = rgb(200, 198, 208), floor = rgb(168, 166, 176), material = M.Marble, light = rgb(244, 236, 255), rug = rgb(96, 88, 110) },
+	greenhouse = { wall = rgb(104, 120, 104), floor = rgb(92, 84, 74), material = M.Cobblestone, light = rgb(214, 176, 255), rug = rgb(50, 92, 66) },
+	laundry = { wall = rgb(164, 184, 192), floor = rgb(140, 156, 162), material = M.SmoothPlastic, light = rgb(206, 240, 255), rug = rgb(88, 130, 146) },
+	servers = { wall = rgb(56, 66, 88), floor = rgb(44, 50, 66), material = M.DiamondPlate, light = rgb(110, 190, 255), rug = rgb(34, 40, 56) },
+	workshop = { wall = rgb(112, 104, 100), floor = rgb(78, 76, 80), material = M.Concrete, light = rgb(255, 220, 176), rug = rgb(62, 58, 62) },
+	arcade = { wall = rgb(70, 54, 104), floor = rgb(46, 36, 72), material = M.Fabric, light = rgb(226, 110, 255), rug = rgb(84, 40, 104) },
+	noodles = { wall = rgb(138, 84, 70), floor = rgb(96, 64, 56), material = M.WoodPlanks, light = rgb(255, 176, 120), rug = rgb(128, 48, 48) },
+}
+
+local byPlot = {}
+for _, plot in City.plots do
+	byPlot[plot] = { boxes = {}, zips = {}, exits = {} }
+end
+for _, b in City.boxes do
+	table.insert(byPlot[b.plot].boxes, b)
+end
+for _, z in City.zips do
+	table.insert(byPlot[z.plot].zips, z)
+end
+for _, l in City.links do
+	if l.edge then
+		table.insert(byPlot[l.from.plot].exits, l)
+	end
+end
+
+-- Shell ------------------------------------------------------------------
+local function shellOf(ctx, plot)
+	local rng, style = ctx.rng, STYLES[plot.district]
+	local h = plot.y - City.street
+	local w, d = plot.hx * 2, plot.hz * 2
+	Kit.part(ctx.base, "Tower", CFrame.new(plot.x, City.street + (h - 1) / 2, plot.z), Vector3.new(w, h - 1, d), style.wall, style.material)
+	local floor = if plot.theme then ROOMS[plot.theme] else { floor = style.roof, material = M.Concrete }
+	Kit.part(ctx.base, "Roof", CFrame.new(plot.x, plot.y - 0.5, plot.z), Vector3.new(w, 1, d), floor.floor, floor.material)
+	local neon = Kit.pick(rng, style.neon)
+	local top = plot.y + (if plot.theme then City.roof else 0)
+	for k = 0, 3 do
+		local half, wide = if k % 2 == 0 then plot.hz else plot.hx, if k % 2 == 0 then w else d
+		local face = CFrame.new(plot.x, 0, plot.z) * CFrame.Angles(0, k * math.pi / 2, 0) * CFrame.new(0, 0, -half)
+		Kit.glow(ctx.base, "Trim", face * CFrame.new(0, top - 1.1, -0.08), Vector3.new(wide, 0.25, 0.2), neon)
+		for y = plot.y - 14, City.street + 14, -15 do
+			local run = Kit.between(rng, 0.2, 0.8) * wide
+			local color = Kit.Windows[Kit.pick(rng, style.windows)]
+			Kit.glow(ctx.base, "Lit", face * CFrame.new(Kit.between(rng, -0.46, 0.46) * (wide - run), y, -0.06), Vector3.new(run, 4, 0.16), color:Lerp(C.dark, Kit.between(rng, 0.1, 0.6)))
+		end
+	end
+	for _, b in byPlot[plot].boxes do
+		if b.kind == "window" then
+			local glass = Kit.part(ctx.base, "Glass", b.cf, b.size, rgb(60, 92, 120), M.Glass, 0.55)
+			glass.Reflectance = 0.06
+			local s = b.size
+			for _, y in { -1, 1 } do
+				Kit.part(ctx.base, "Frame", b.cf * CFrame.new(0, y * (s.Y / 2 - 0.4), 0), Vector3.new(s.X, 0.8, 1.2), style.wall, M.Metal)
+			end
+			for x = -s.X / 2, s.X / 2 + 0.1, s.X / math.round(s.X / 8.75) do
+				Kit.part(ctx.base, "Frame", b.cf * CFrame.new(math.clamp(x, -s.X / 2 + 0.3, s.X / 2 - 0.3), 0, 0), Vector3.new(0.6, s.Y, 1.2), style.wall, M.Metal)
+			end
+		elseif b.kind == "wall" then
+			-- Cladding outside, painted plaster inside.
+			Kit.part(ctx.base, "Wall", b.cf * CFrame.new(0, 0, -0.05), b.size - Vector3.new(0, 0, 0.1), style.wall, style.material)
+			Kit.part(ctx.base, "Plaster", b.cf * CFrame.new(0, 0, b.size.Z / 2 - 0.05), Vector3.new(b.size.X, b.size.Y, 0.12), ROOMS[plot.theme].wall, M.SmoothPlastic)
+		elseif b.kind == "pillar" then
+			Kit.part(ctx.base, "Pillar", b.cf, b.size, style.wall, M.Concrete)
+		elseif b.kind == "ceiling" then
+			Kit.part(ctx.base, "Ceiling", b.cf, b.size, style.roof, M.Concrete)
+			Kit.part(ctx.base, "Plaster", b.cf * CFrame.new(0, -b.size.Y / 2, 0), Vector3.new(b.size.X, 0.1, b.size.Z), ROOMS[plot.theme].wall:Lerp(C.dark, 0.25), M.SmoothPlastic)
+		elseif b.kind == "screen" then
+			Kit.part(ctx.base, "Screen", b.cf, b.size, rgb(70, 110, 140), M.Glass, 0.5)
+			Kit.glow(ctx.base, "ScreenTop", b.cf * CFrame.new(0, b.size.Y / 2, 0), Vector3.new(b.size.X + 0.1, 0.3, b.size.Z + 0.1), C.air)
+		elseif b.kind == "walkway" then
+			Course.slab(ctx, b, false)
+		end
+	end
+	-- Orange marks every way off a roof, and is used for nothing else.
+	for _, l in byPlot[plot].exits do
+		local at = l.edge * CFrame.new(if l.kind == "walkway" then 0 else 7, 0, 0)
+		Kit.glow(ctx.base, "Exit", at * CFrame.new(0, 0.03, 0.5), Vector3.new(8, 0.1, 1), C.guide)
+		Kit.glow(ctx.base, "Exit", at * CFrame.new(0, -0.3, -0.1), Vector3.new(8, 0.5, 0.2), C.guide)
+	end
+end
+
+-- Towers that close the view on every side; nobody gets to them.
+local function rim(ctx)
+	local rng, o = ctx.rng, City.origin
+	for ring, r in { 500, 620 } do
+		for a = 0, 1, if ring == 1 then 0.032 else 0.04 do
+			-- Once round a square.
+			local side, along = math.floor(a * 4) % 4, (a * 4 % 1) * 2 - 1
+			local face = CFrame.new(o.X, City.street, o.Z) * CFrame.Angles(0, side * math.pi / 2, 0) * CFrame.new(along * r, 0, -r)
+			local w, d, h = Kit.between(rng, 50, 84), Kit.between(rng, 40, 60), Kit.between(rng, 150, 260) + ring * 50
+			local style = STYLES[Kit.pick(rng, { "stacks", "exchange", "market", "yard" })]
+			Kit.part(ctx.base, "Block", face * CFrame.new(0, h / 2, 0), Vector3.new(w, h, d), style.wall:Lerp(C.dark, 0.3), style.material)
+			-- The front of this frame faces out of the city, so the facade goes on the back.
+			local inner = face * CFrame.new(0, 0, d / 2) * CFrame.Angles(0, math.pi, 0)
+			Skyline.facade(ctx, inner, w, h, { style.wall, style.material }, false, 50)
+			if Kit.chance(rng, 0.5) then
+				Kit.glow(ctx.base, "Halo", face * CFrame.new(0, h, 0), Vector3.new(w + 1, 0.8, d + 1), Kit.pick(rng, N))
+			end
+			if ring == 1 and Kit.chance(rng, 0.3) then
+				Signs.screen(ctx, inner * CFrame.new(0, 130, -1.5), w * 0.7, w * 0.4, Kit.pick(rng, N), Kit.pick(rng, N))
+			end
+		end
+	end
+end
+
+local function shell(ctx)
+	local o = City.origin
+	local street = Kit.part(ctx.base, "Street", CFrame.new(o.X, City.street - 1, o.Z), Vector3.new(2000, 2, 2000), rgb(15, 16, 27), M.Asphalt)
+	street.CastShadow = false
+	for i, def in { { 10, 0.86, N[3] }, { 20, 0.92, N[1] }, { 30, 0.95, N[2] } } do
+		Kit.glow(ctx.base, "Haze", CFrame.new(o.X + i, City.street + def[1], o.Z), Vector3.new(1400, 0.2, 1400), def[3]:Lerp(C.dark, 0.6), def[2])
+	end
+	for _, s in { -1, 1 } do
+		for _, off in { -12, 12 } do
+			local lane = if s == 1 then Vector3.new(0.8, 0.2, 1000) else Vector3.new(1000, 0.2, 0.8)
+			local at = if s == 1 then Vector3.new(off, 0, 0) else Vector3.new(0, 0, off)
+			Kit.glow(ctx.base, "Lane", CFrame.new(o.X + at.X, City.street + 0.2, o.Z + at.Z), lane, N[2], 0.3)
+		end
+	end
+	for _, plot in City.plots do
+		shellOf(ctx, plot)
+	end
+	rim(ctx)
+	Skyline.landmark(ctx, o.X, o.Z - 860, City.street)
+end
+
+-- Fittings ---------------------------------------------------------------
+local function room(ctx, plot)
+	local look = ROOMS[plot.theme]
+	local base = CFrame.new(plot.x, plot.y, plot.z)
+	for _, s in { -1, 1 } do
+		Kit.part(ctx.detail, "Rug", base * CFrame.new(s * 7, 0.02, 0), Vector3.new(6, 0.05, 54), look.rug, M.Fabric)
+		Kit.part(ctx.detail, "Rug", base * CFrame.new(0, 0.03, s * 7), Vector3.new(54, 0.05, 6), look.rug, M.Fabric)
+		for _, t in { -1, 1 } do
+			local tube = Kit.glow(ctx.base, "RoomLight", base * CFrame.new(s * 12, City.storey - 0.2, t * 5), Vector3.new(0.7, 0.25, 9), look.light)
+			Kit.part(ctx.detail, "LightCase", base * CFrame.new(s * 12, City.storey - 0.05, t * 5), Vector3.new(1.3, 0.2, 9.6), C.metal, M.Metal)
+			if s == t then
+				Kit.light(tube, "PointLight", look.light, 46, 2.2)
+			end
+		end
+		-- Ducts and a cable tray along the ceiling, well over anyone's head.
+		Kit.tube(ctx.detail, "Duct", base * CFrame.new(0, City.storey - 1.2, s * 19), 0.9, 42, C.metal, M.Metal)
+	end
+	for _, b in byPlot[plot].boxes do
+		if b.kind == "wall" then
+			local inner = b.cf * CFrame.new(0, 0, b.size.Z / 2)
+			Kit.part(ctx.detail, "Skirting", inner * CFrame.new(0, -b.size.Y / 2 + 0.5, 0.06), Vector3.new(b.size.X, 1, 0.16), C.dark)
+			Kit.glow(ctx.detail, "Cove", inner * CFrame.new(0, b.size.Y / 2 - 1, 0.12), Vector3.new(b.size.X, 0.2, 0.14), look.light)
+			-- Posters: blocks of colour, no two alike.
+			local spots: { number } = if b.size.X > 20 then { -8, 1, 10 } else { -3 }
+			for _, x in spots do
+				local w, h = Kit.between(ctx.rng, 3, 5), Kit.between(ctx.rng, 3, 4.5)
+				local at = inner * CFrame.new(x, 2.6, 0.08)
+				Kit.part(ctx.detail, "Poster", at, Vector3.new(w, h, 0.1), C.dark)
+				for i = 1, 3 do
+					Kit.part(ctx.detail, "Ink", at * CFrame.new(0, (i - 2) * h * 0.3, 0.05 + i * 0.01), Vector3.new(w * Kit.between(ctx.rng, 0.3, 0.9), h * 0.22, 0.05), Kit.pick(ctx.rng, N):Lerp(C.white, 0.2))
+				end
+			end
+		end
+	end
+	local word = if plot.theme == "hideout" then N[4] else Kit.pick(ctx.rng, STYLES[plot.district].neon)
+	local hx = if plot.open.north then 21 else 0
+	Signs.wide(ctx, base * CFrame.new(-hx, 11.2, -28.4) * CFrame.Angles(0, math.pi, 0), 13, 3.6, word)
+end
+
+local function roof(ctx, plot, y, upper)
+	local rng, style = ctx.rng, STYLES[plot.district]
+	local top = CFrame.new(plot.x, y, plot.z)
+	local w, d = plot.hx * 2, plot.hz * 2
+	local vent = upper and plot.vent
+	local function clear(x, z, r)
+		return not vent or math.max(math.abs(plot.x + x - vent.X), math.abs(plot.z + z - vent.Z)) > 7.5 + r
+	end
+	-- Panel seams stop short of the hatch.
+	for i = -2, 2 do
+		if clear(0, i * d / 6, 0) then
+			Kit.part(ctx.detail, "Seam", top * CFrame.new(0, 0.01, i * d / 6), Vector3.new(w, 0.03, 0.14), C.dark)
+		end
+		if clear(i * w / 6, 0, 0) then
+			Kit.part(ctx.detail, "Seam", top * CFrame.new(i * w / 6, 0.01, 0), Vector3.new(0.14, 0.03, d), C.dark)
+		end
+	end
+	for _ = 1, 3 do
+		local x, z, r = Kit.between(rng, -0.4, 0.4) * w, Kit.between(rng, -0.4, 0.4) * d, Kit.between(rng, 1.5, 3.4)
+		if clear(x, z, r + 2) then
+			Course.puddle(ctx, top * CFrame.new(x, 0, z), r)
+		end
+	end
+	local s = if plot.index % 2 == 0 then 1 else -1
+	Course.lamp(ctx, top, s * w / 2, s * d * 0.3, s, Kit.Windows[Kit.pick(rng, style.windows)]:Lerp(C.white, 0.4))
+	-- Corner posts and ledges give the upper walls some depth.
+	for k = 0, 3 do
+		local turn = CFrame.Angles(0, k * math.pi / 2, 0)
+		local half, wide = if k % 2 == 0 then plot.hz else plot.hx, if k % 2 == 0 then w else d
+		local face = CFrame.new(plot.x, plot.y, plot.z) * turn * CFrame.new(0, 0, -half)
+		Kit.part(ctx.detail, "Post", face * CFrame.new(wide / 2 - 0.6, -26, -0.3), Vector3.new(1.6, 48, 1), C.metal, style.material)
+		for _, down in { -4, -19, -34 } do
+			Kit.part(ctx.detail, "Ledge", face * CFrame.new(0, down, -0.4), Vector3.new(wide, 0.7, 0.9), style.wall:Lerp(C.metal, 0.4), M.Metal)
+		end
+		for i = -3, 3 do
+			Kit.part(ctx.detail, "Fin", face * CFrame.new(i * wide / 7.4, -19, -0.25), Vector3.new(0.5, 30, 0.6), style.wall, style.material)
+		end
+	end
+end
+
+local function signs(ctx, plot)
+	local rng, style = ctx.rng, STYLES[plot.district]
+	local put = 0
+	for k, side in { "north", "west", "south", "east" } do
+		if put < 2 and Kit.chance(rng, if plot.district == "market" then 0.6 else 0.35) then
+			put += 1
+			local half = if k % 2 == 1 then plot.hz else plot.hx
+			local face = CFrame.new(plot.x, plot.y, plot.z) * CFrame.Angles(0, (k - 1) * math.pi / 2, 0) * CFrame.new(0, 0, -half)
+			local neon = Kit.pick(rng, style.neon)
+			if Kit.chance(rng, 0.35) then
+				-- Hangs off a corner, clear of both lanes.
+				Signs.blade(ctx, face * CFrame.new(-half + 3, -14, -3.4) * CFrame.Angles(0, math.pi / 2, 0), 20, neon)
+			else
+				Signs.wide(ctx, face * CFrame.new(0, -11, -1.4), 30, 8, neon)
+			end
+		end
+	end
+end
+
+-- Lines of washing between poles, over the heads of anyone running under.
+local function washing(ctx, plot, y)
+	local rng = ctx.rng
+	local top = CFrame.new(plot.x, y, plot.z)
+	for _, s in { -1, 1 } do
+		Kit.part(ctx.base, "Pole", top * CFrame.new(s * 15, 6, 15), Vector3.new(0.35, 12, 0.35), C.metal, M.Metal)
+	end
+	Kit.part(ctx.detail, "Line", top * CFrame.new(0, 11.8, 15), Vector3.new(30, 0.08, 0.08), C.dark)
+	for x = -12, 12, 3 do
+		if Kit.chance(rng, 0.75) then
+			local h = Kit.between(rng, 1.4, 2.4)
+			Kit.part(ctx.detail, "Cloth", top * CFrame.new(x, 11.7 - h / 2, 15), Vector3.new(Kit.between(rng, 1.4, 2.4), h, 0.1), Kit.pick(rng, N):Lerp(C.white, 0.5):Lerp(C.dark, 0.35), M.Fabric)
+		end
+	end
+end
+
+local function lanterns(ctx, plot, y)
+	for i = -3, 3 do
+		local at = CFrame.new(plot.x + i * 7, y + 12.5 - (9 - i * i) * 0.18, plot.z + i * 7)
+		Kit.glow(ctx.detail, "Lantern", at, Vector3.new(1, 1.4, 1), Kit.pick(ctx.rng, { N[1], N[5], Kit.Windows[1] }))
+		Kit.part(ctx.detail, "Line", at * CFrame.new(0, 0.9, 0) * CFrame.Angles(0, -math.pi / 4, 0), Vector3.new(10, 0.06, 0.06), C.dark)
+	end
+	for _, s in { -1, 1 } do
+		Kit.part(ctx.base, "Pole", CFrame.new(plot.x + s * 24.5, y + 6.7, plot.z + s * 24.5), Vector3.new(0.35, 13.4, 0.35), C.metal, M.Metal)
+	end
+end
+
+local function dress(ctx, plot)
+	local style, mine = STYLES[plot.district], byPlot[plot]
+	local centre = Vector3.new(plot.x, 0, plot.z)
+	for _, b in mine.boxes do
+		if b.kind == "prop" then
+			Furniture.build(ctx, b, style, centre)
+		elseif b.kind == "updraft" then
+			Course.fan(ctx, b)
+		elseif b.kind == "barrier" then
+			Course.duct(ctx, b)
+		elseif b.kind == "guide" then
+			if b.size.Z > 10 then
+				Course.wall(ctx, b)
+			else
+				Course.rail(ctx, b)
+			end
+		end
+	end
+	for _, z in mine.zips do
+		Course.cable(ctx, z)
+	end
+	if plot.theme then
+		room(ctx, plot)
+		roof(ctx, plot, plot.y + City.roof, true)
+	else
+		roof(ctx, plot, plot.y, false)
+		if plot.district == "stacks" and plot.index % 2 == 0 then
+			washing(ctx, plot, plot.y)
+		elseif plot.district == "market" and plot.index % 2 == 0 then
+			lanterns(ctx, plot, plot.y)
+		end
+	end
+	signs(ctx, plot)
+end
+
+-- Streaming --------------------------------------------------------------
+local function away(plot, eye)
+	return Vector3.new(plot.x - eye.X, 0, plot.z - eye.Z).Magnitude
+end
+
+-- `root` is where chunks go. `changed(chunk, gone)` is told when one comes or goes.
+function Town.new(ctx, root, changed)
+	shell(ctx)
+	return { root = root, chunks = {}, changed = changed, busy = false }
+end
+
+-- Fits out one building. Yields.
+local function add(town, plot)
+	local folder = Kit.folder("Plot" .. plot.index, nil)
+	local ctx = { rng = Random.new(plot.index * 977), base = Kit.folder("Base", folder), detail = Kit.folder("Detail", folder), drafts = {}, lights = {}, animators = {}, folder = folder }
+	function ctx.animate(fn)
+		table.insert(ctx.animators, fn)
+	end
+	local ok, err = pcall(dress, ctx, plot)
+	if not ok and not town.gone then
+		warn("Building " .. plot.index .. " is missing some fittings: " .. tostring(err))
+	end
+	if town.gone then
+		folder:Destroy()
+		ctx.detail:Destroy()
+		return
+	end
+	for _, d in folder:GetDescendants() do
+		if d:IsA("Light") then
+			table.insert(ctx.lights, d)
+		end
+	end
+	town.chunks[plot] = ctx
+	folder.Parent = town.root
+	town.changed(ctx)
+end
+
+local function nearest(town, eye, within)
+	local best, far = nil, within
+	for _, plot in City.plots do
+		local d = away(plot, eye)
+		if d < far and not town.chunks[plot] then
+			best, far = plot, d
+		end
+	end
+	return best
+end
+
+-- Everything within reach of `eye`, before the runner is shown it. Yields.
+function Town.fill(town, eye, within)
+	if not nearest(town, eye, within) then
+		return
+	end
+	while town.busy do
+		task.wait()
+	end
+	town.busy = true
+	Kit.batch = 300
+	local plot = nearest(town, eye, within)
+	while plot and not town.gone do
+		add(town, plot)
+		plot = nearest(town, eye, within)
+	end
+	town.busy = false
+end
+
+function Town.update(town, eye)
+	for plot, ctx in town.chunks do
+		if away(plot, eye) > FAR then
+			town.chunks[plot] = nil
+			ctx.folder:Destroy()
+			ctx.detail:Destroy()
+			town.changed(ctx, true)
+			break -- one a frame is plenty
+		end
+	end
+	local plot = not town.busy and nearest(town, eye, NEAR)
+	if plot then
+		town.busy = true
+		Kit.batch = 50
+		task.spawn(function()
+			add(town, plot)
+			town.busy = false
+		end)
+	end
+end
+
+function Town.close(town)
+	town.gone = true
+	for _, ctx in town.chunks do
+		ctx.folder:Destroy()
+		ctx.detail:Destroy()
+	end
+end
+
+Town.Near = NEAR
+return Town
+]]></string>
+            </Properties>
+          </Item>
+          <Item class="ModuleScript" referent="33">
             <Properties>
               <string name="Name">Traffic</string>
               <string name="Source"><![CDATA[-- Flying traffic in the canyon, a few survey drones and one slow airship.
@@ -4086,6 +5545,7 @@ local function car(rng, i)
 		id = vehicle(list),
 		-- Oncoming on the left, away on the right, clear of the roofs and walls.
 		dir = side,
+		cross = i % 4 < 2, -- which avenue it takes in the open city
 		x = side * (if low then Kit.between(rng, 24, 40) else Kit.between(rng, 29, 44)),
 		y = if low then Kit.between(rng, -64, -52) else -34 + rng:NextInteger(0, 5) * 15,
 		at = rng:NextNumber() * LENGTH,
@@ -4158,22 +5618,30 @@ function Traffic.airship(ctx, level)
 	end)
 end
 
-function Traffic.update(t, dt, eye, origin)
+-- In the open city the cars keep to the two avenues, below the lowest roof.
+local function avenue(c, t, origin)
+	local along = (if c.dir > 0 then 750 - c.at else c.at - 750)
+	local side = c.dir * (7 + c.x * c.dir % 8)
+	local cf = CFrame.new(side, origin.Y - 60 + c.y % 31 + math.sin(t * 1.1 + c.phase) * 0.6, along)
+	return CFrame.new(origin.X, 0, origin.Z) * CFrame.Angles(0, if c.cross then math.pi / 2 else 0, 0) * cf
+end
+
+function Traffic.update(t, dt, eye, origin, city)
 	local poses = {}
 	local start = origin.Z + 250
 	for _, c in cars do
 		c.at = (c.at + c.speed * dt) % LENGTH
 		local z = if c.dir > 0 then start - c.at else start - LENGTH + c.at
 		local sway = math.sin(t * 0.8 + c.phase)
-		local cf = CFrame.new(origin.X + c.x + sway * 0.8, origin.Y + c.y + math.sin(t * 1.1 + c.phase) * 0.6, z)
+		local cf = if city then avenue(c, t, origin) else CFrame.new(origin.X + c.x + sway * 0.8, origin.Y + c.y + math.sin(t * 1.1 + c.phase) * 0.6, z)
 		poses[c.id] = cf * CFrame.Angles(0, if c.dir < 0 then math.pi else 0, 0) * CFrame.Angles(0, 0, -sway * 0.05)
 	end
 	for i, d in drones do
 		-- They keep pace with the runner, off to the side and above.
 		local a = t * 0.25 + d.phase
 		local at = Vector3.new(
-			origin.X + d.side * (24 + 5 * math.sin(a * 1.7)),
-			origin.Y + 32 + 7 * math.sin(a * 1.3 + i),
+			(if city then eye.X else origin.X) + d.side * (24 + 5 * math.sin(a * 1.7)),
+			(if city then eye.Y else origin.Y) + 32 + 7 * math.sin(a * 1.3 + i),
 			eye.Z - 50 - i * 18 + 22 * math.sin(a)
 		)
 		poses[d.id] = CFrame.new(at) * CFrame.Angles(0, math.sin(a) * 1.2, math.sin(t * 2 + i) * 0.06)
@@ -4189,7 +5657,7 @@ return Traffic
             </Properties>
           </Item>
         </Item>
-        <Item class="ModuleScript" referent="30">
+        <Item class="ModuleScript" referent="34">
           <Properties>
             <string name="Name">Hands</string>
             <string name="Source"><![CDATA[-- The runner's arms in front of the camera: a robot's plated forearms,
@@ -4476,7 +5944,7 @@ return Hands
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="31">
+        <Item class="ModuleScript" referent="35">
           <Properties>
             <string name="Name">Hud</string>
             <string name="Source"><![CDATA[-- Course menu, in-run display and results.
@@ -4534,10 +6002,10 @@ function Hud.format(t)
 	return string.format("%d:%05.2f", t // 60, t % 60)
 end
 
-local gui, play, flowBox, flowScale, flowMove, flowScore, flowBar, splitText, countdown, banner, timer, speedFill, staminaFill, progress, hint, dot, fade, cover
-local hintToken, splitToken = 0, 0
+local gui, play, flowBox, flowScale, flowMove, flowScore, flowBar, splitText, countdown, banner, prompt, card, cardTitle, cardText, timer, speedFill, staminaFill, progress, hint, dot, fade, cover
+local hintToken, splitToken, cardToken = 0, 0, 0
 
-function Hud.start(onRace)
+function Hud.start(onRace, onUse)
 	gui = make("ScreenGui", { Name = "GaleShift", ResetOnSpawn = false, IgnoreGuiInset = true }, Players.LocalPlayer:WaitForChild("PlayerGui"))
 
 	-- In-run display
@@ -4673,6 +6141,42 @@ function Hud.start(onRace)
 	make("UIStroke", { Color = COPPER, Thickness = 1.5, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, banner)
 	banner.Activated:Connect(onRace)
 
+	-- What can be done here. Tapping it does the same as the key.
+	prompt = make("TextButton", {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.62),
+		Size = UDim2.fromOffset(360, 38),
+		BackgroundColor3 = PANEL,
+		BackgroundTransparency = 0.15,
+		Font = Enum.Font.GothamBold,
+		TextColor3 = TEXT,
+		TextSize = 16,
+		Text = "",
+		Visible = false,
+	}, play)
+	corner(prompt, 8)
+	make("UIStroke", { Color = CYAN, Thickness = 1.5, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, prompt)
+	prompt.Activated:Connect(onUse)
+
+	-- A trial's result, shown while the runner carries on.
+	card = make("Frame", {
+		Position = UDim2.new(0, 36, 0.28, 0),
+		Size = UDim2.fromOffset(300, 210),
+		BackgroundColor3 = INK,
+		BackgroundTransparency = 0.25,
+		BorderSizePixel = 0,
+		Visible = false,
+	}, play)
+	corner(card, 10)
+	cardTitle = label(card, "", 20, TEXT, { Position = UDim2.fromOffset(18, 12), Size = UDim2.new(1, -36, 0, 26) })
+	cardText = label(card, "", 15, DIM, {
+		Position = UDim2.fromOffset(18, 44),
+		Size = UDim2.new(1, -36, 1, -54),
+		TextYAlignment = Enum.TextYAlignment.Top,
+		TextWrapped = true,
+		LineHeight = 1.15,
+	})
+
 	fade = make("Frame", {
 		Size = UDim2.fromScale(1, 1),
 		BackgroundColor3 = INK,
@@ -4703,6 +6207,7 @@ function Hud.show(visible)
 	play.Visible = visible
 end
 
+-- No time means no clock on screen.
 function Hud.update(t, motor, flow)
 	local chained = flow.chain > 0
 	flowBox.Visible = chained or flow.score > 0
@@ -4716,7 +6221,7 @@ function Hud.update(t, motor, flow)
 	staminaFill.Size = UDim2.fromScale(motor.stamina, 1)
 	-- Pink while sprint is locked out after running dry.
 	staminaFill.BackgroundColor3 = if motor.exhausted then PINK else CYAN
-	timer.Text = Hud.format(t)
+	timer.Text = if t then Hud.format(t) else ""
 	local a = math.clamp(speed / 55, 0, 1)
 	speedFill.Size = UDim2.fromScale(a, 1)
 	speedFill.BackgroundColor3 = MINT:Lerp(COPPER, math.clamp((speed - 30) / 20, 0, 1))
@@ -4746,6 +6251,24 @@ end
 function Hud.banner(text)
 	banner.Visible = text ~= nil
 	banner.Text = text or ""
+end
+
+function Hud.prompt(text)
+	prompt.Visible = text ~= nil
+	prompt.Text = text or ""
+end
+
+function Hud.card(title, text, color)
+	cardToken += 1
+	local token = cardToken
+	card.Visible = title ~= nil
+	cardTitle.Text, cardText.Text = title or "", text or ""
+	cardTitle.TextColor3 = color or TEXT
+	task.delay(12, function()
+		if token == cardToken then
+			card.Visible = false
+		end
+	end)
 end
 
 function Hud.progress(text)
@@ -4785,7 +6308,7 @@ return Hud
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="32">
+        <Item class="ModuleScript" referent="36">
           <Properties>
             <string name="Name">Look</string>
             <string name="Source"><![CDATA[-- Where the runner is looking. The game turns the camera itself, so moving the mouse
@@ -4886,7 +6409,7 @@ return Look
 ]]></string>
           </Properties>
         </Item>
-        <Item class="LocalScript" referent="33">
+        <Item class="LocalScript" referent="37">
           <Properties>
             <string name="Name">Main</string>
             <string name="Source"><![CDATA[-- Runs the game on the client: input -> motor -> body, camera, HUD and course rules.
@@ -4897,10 +6420,12 @@ local SocialService = game:GetService("SocialService")
 local UserInputService = game:GetService("UserInputService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
+local City = require(Shared:WaitForChild("City"))
 local Flow = require(Shared:WaitForChild("Flow"))
 local Levels = require(Shared:WaitForChild("Levels"))
 local Motor = require(Shared:WaitForChild("Motor"))
 local Progress = require(Shared:WaitForChild("Progress"))
+local Runs = require(Shared:WaitForChild("Runs"))
 local Track = require(Shared:WaitForChild("Track"))
 local Audio = require(script.Parent:WaitForChild("Audio"))
 local Body = require(script.Parent:WaitForChild("Body"))
@@ -4911,6 +6436,7 @@ local Hands = require(script.Parent:WaitForChild("Hands"))
 local Look = require(script.Parent:WaitForChild("Look"))
 local Hud = require(script.Parent:WaitForChild("Hud"))
 local Menu = require(script.Parent:WaitForChild("Menu"))
+local Roam = require(script.Parent:WaitForChild("Roam"))
 local Sparks = require(script.Parent:WaitForChild("Sparks"))
 
 local player = Players.LocalPlayer
@@ -4921,7 +6447,13 @@ local motors = {}
 for _, level in ipairs(Levels) do
 	motors[level.id] = Motor.new(level.boxes, level.zips, level.killY)
 end
+-- The city and its trials are one place.
+motors[City.id] = Motor.new(City.boxes, City.zips, City.killY)
+for _, trial in City.trials do
+	motors[trial.id] = motors[City.id]
+end
 
+-- `level` is a course, a trial in the city, or the city itself while roaming.
 local level, motor = Levels[1], motors[1]
 local body, remotes
 local playing, loading = false, true -- nothing is drawn until the first city is ready
@@ -4938,6 +6470,10 @@ local invitations, invited = true, nil
 local lag, previous = 0, Vector3.zero
 local cam = { roll = 0, dip = 0, dipVel = 0, eye = 4.5, fov = BASE_FOV, sway = true, stride = 0 }
 local respawnAt
+local safe = nil -- { pos, face }: the last firm footing in the city
+local heading = nil -- the trial the guide line leads to
+local lastTrial -- what T runs again while roaming
+local saidAt -- the marker the prompt is for
 
 local hands = Hands.new()
 local watchFrameRate
@@ -4953,7 +6489,26 @@ beacon.Shape = Enum.PartType.Cylinder
 beacon.Size = Vector3.new(160, 1.6, 1.6)
 beacon.Parent = workspace
 
+local function roaming()
+	return level == City
+end
+
+local function inCity()
+	return level == City or level.city ~= nil
+end
+
 local function updateBeacon()
+	if roaming() then
+		beacon.Transparency = 1
+		local plot = City.plotAt(motor.pos)
+		local got = 0
+		for _ in view and view.profile.sparks[tostring(City.id)] or {} do
+			got += 1
+		end
+		Hud.progress(string.format("%s   sparks %d / %d", if plot then City.Districts[plot.district].name else "Over the avenue", got, #City.sparks))
+		return
+	end
+	beacon.Transparency = 0.75
 	local nextPoint = level.checkpoints[checkpoint + 1]
 	beacon.Color = if nextPoint then Hud.Colors.mint else Hud.Colors.copper
 	local pos = if nextPoint then nextPoint.pos else level.goal
@@ -4962,14 +6517,16 @@ local function updateBeacon()
 end
 
 local function place()
-	local cp = level.checkpoints[checkpoint]
+	local cp = if inCity() then safe else level.checkpoints[checkpoint]
 	motor:reset(cp.pos + Vector3.new(0, 0.1, 0))
 	flow:event("dead")
 	previous, lag, respawnAt = motor.pos, 0, nil
 	cam.roll, cam.dip, cam.dipVel = 0, 0, 0
 	Controls.clear()
 	Look.face(cp.face)
-	Hud.hint(cp.hint)
+	if not roaming() then
+		Hud.hint(level.checkpoints[checkpoint].hint)
+	end
 	Hud.blink()
 end
 
@@ -4987,6 +6544,7 @@ local function setView(new)
 		view = new
 		Menu.profile(view)
 		hands:dress(Progress.outfit(view.profile.outfit))
+		Roam.set(view.profile)
 	end
 end
 
@@ -5029,11 +6587,23 @@ local function startCourse(id, newRace)
 	loading = true
 	playing = false
 	Menu.hide()
-	Hud.loading("Loading " .. Levels[id].name)
-	Graphics.load(Levels[id])
+	local was = level
+	local new = Runs.byId[id]
+	-- Starting a trial where the runner stands needs no loading screen.
+	if not (new.city and inCity() and (motor.pos - new.origin).Magnitude < 60) then
+		Hud.loading("Loading " .. new.name)
+	end
+	Graphics.load(new, new.checkpoints[1].pos)
 	Hud.loading(nil)
 	loading = false
-	level, motor = Levels[id], motors[id]
+	level, motor = new, motors[id]
+	if new.city then
+		safe, lastTrial, heading = new.checkpoints[1], id, nil
+	end
+	Roam.show(new.city ~= nil, true)
+	Hud.prompt(nil)
+	Hud.card(nil)
+	saidAt = nil
 	checkpoint, clock, started = 1, 0, false
 	practice, offset = false, 0
 	race = newRace
@@ -5042,7 +6612,11 @@ local function startCourse(id, newRace)
 	runId += 1
 	Hud.teach = view == nil or view.profile.runs < 3
 	Hud.split(nil)
-	Sparks.set(level, view and view.profile.sparks[tostring(id)])
+	if not new.city then
+		Sparks.set(level, view and view.profile.sparks[tostring(id)])
+	elseif was ~= City and not was.city then
+		Sparks.set(City, view and view.profile.sparks[tostring(City.id)])
+	end
 	fetchGhost(id, runId)
 	playing = true
 	hands:show(true)
@@ -5050,6 +6624,45 @@ local function startCourse(id, newRace)
 	Controls.show(true)
 	updateBeacon()
 	place()
+end
+
+-- Free roam, from `spot` ({ pos, face }) or wherever the runner last stood.
+local function startRoam(spot)
+	if loading then
+		return
+	end
+	leaveRace()
+	local was = inCity()
+	loading, playing = true, false
+	Menu.hide()
+	spot = spot or safe or { pos = City.hideouts[1].pos, face = Vector3.new(0, 0, -1) }
+	if not was or not safe or (spot.pos - safe.pos).Magnitude > 80 then
+		Hud.loading("Out into the city")
+	end
+	Graphics.load(City, spot.pos)
+	Hud.loading(nil)
+	loading = false
+	level, motor, safe = City, motors[City.id], spot
+	practice, offset, started, clock = false, nil, false, 0
+	flow, path = Flow.new(), {}
+	runId += 1
+	saidAt = nil
+	Hud.teach = view == nil or view.profile.runs < 3
+	Hud.split(nil)
+	Hud.card(nil)
+	if not was then
+		Sparks.set(City, view and view.profile.sparks[tostring(City.id)])
+	end
+	Ghost.set(nil, City.origin)
+	Roam.show(true, false)
+	playing = true
+	hands:show(true)
+	Hud.show(true)
+	Controls.show(true)
+	updateBeacon()
+	place()
+	heading = heading or Roam.suggest(spot.pos, view and view.profile)
+	Hud.hint(if heading then "The orange line leads to " .. heading.name .. ". Go your own way any time." else "Every trial is gold. The city is yours.")
 end
 
 local function stopPlaying()
@@ -5063,6 +6676,7 @@ end
 local function openMenu()
 	stopPlaying()
 	leaveRace()
+	Menu.here(if inCity() then motor.pos else nil)
 	Menu.show()
 end
 
@@ -5090,6 +6704,41 @@ local function finish()
 		report.sparks[i] = Sparks.taken[i] == true
 	end
 	race = nil
+	if level.city then
+		-- No menu: the runner just carries on from the finish.
+		local aim = if not medal then "bronze" elseif medal == "bronze" then "silver" elseif medal == "silver" then "gold" else nil
+		local trial = level
+		local words = if aim then string.format("%.2fs away from %s. ", time - trial.medals[aim], aim) else ""
+		level, offset = City, nil
+		Ghost.hide()
+		Hud.split(nil)
+		Roam.show(true, false)
+		updateBeacon()
+		words = line .. "\n" .. words .. (if UserInputService.KeyboardEnabled then "T runs it again." else "RESTART runs it again.")
+		Hud.card(trial.name, words, color)
+		task.spawn(function()
+			local result = ask("FinishRun", id, time, report)
+			setView(result)
+			if runId ~= thisRun then
+				return
+			elseif not result then
+				Hud.card(trial.name, words .. "\n\nThis run was not recorded.", color)
+				return
+			end
+			local rows = { words, "" }
+			for _, e in result.earned do
+				table.insert(rows, string.format("+%d  %s", e[2], e[1]))
+			end
+			if result.isBest and result.previous then
+				table.insert(rows, 2, string.format("New best, by %.2fs.", result.previous - time))
+			elseif not result.isBest then
+				table.insert(rows, 2, "Your best is " .. Hud.format(result.profile.bests[tostring(id)]) .. ".")
+			end
+			Hud.card(trial.name, table.concat(rows, "\n"), color)
+			heading = Roam.suggest(motor.pos, result.profile)
+		end)
+		return
+	end
 	stopPlaying()
 	Menu.result(level, time, line, color)
 	task.spawn(function()
@@ -5113,8 +6762,69 @@ local function finish()
 	end)
 end
 
+-- Things the city itself keeps track of, roaming or in a trial.
+local function pickUp(kind, i, words)
+	Audio.play("ping", 2)
+	Hud.hint(words)
+	task.spawn(function()
+		local result = ask("Found", kind, i)
+		if not result then
+			Hud.hint("That could not be saved. Come back for it later.")
+			return
+		end
+		setView(result)
+		if result.xp then
+			Hud.hint(string.format("%s  +%d XP", words, result.xp))
+		end
+		if roaming() then
+			updateBeacon()
+		end
+	end)
+end
+
+local asked = {} -- hideouts reported this session
+local function checkCity()
+	if motor.state == "Ground" then
+		local plot = City.plotAt(motor.pos)
+		-- Well clear of the edge, so a respawn is never a fall.
+		if plot and math.abs(motor.pos.X - plot.x) < plot.hx - 4 and math.abs(motor.pos.Z - plot.z) < plot.hz - 4 then
+			local way = Vector3.new(motor.vel.X, 0, motor.vel.Z)
+			if plot ~= safe.plot and roaming() then
+				task.defer(updateBeacon)
+			end
+			safe = { pos = motor.pos, face = if way.Magnitude > 5 then way.Unit else Look.forward(), plot = plot }
+		end
+	end
+	local touched, fresh, i = Sparks.check(motor.pos)
+	if touched and fresh then
+		pickUp("spark", i, "Spark found.")
+	end
+	local kind, item = Roam.at(motor.pos)
+	if kind == "hideout" and view and not view.profile.hideouts[tostring(item.id)] and not asked[item.id] then
+		asked[item.id] = true
+		pickUp("hideout", item.id, item.name .. " found. Travel here from the map any time.")
+	end
+	if not roaming() then
+		return
+	end
+	if item ~= saidAt then
+		saidAt = item
+		local how = if UserInputService.KeyboardEnabled then "E   " else ""
+		Hud.prompt(if kind == "trial" then how .. "Start " .. item.name .. ": gold " .. Hud.format(item.medals.gold)
+			elseif kind == "hideout" then how .. "Open the map"
+			else nil)
+	end
+end
+
 local function checkCourse()
-	for i = #level.checkpoints, checkpoint + 1, -1 do
+	if inCity() then
+		checkCity()
+	end
+	if roaming() then
+		return
+	end
+	-- A course may be cut short; a trial's gates are touched one by one.
+	for i = if level.city then math.min(checkpoint + 1, #level.checkpoints) else #level.checkpoints, checkpoint + 1, -1 do
 		local cp = level.checkpoints[i]
 		if Levels.reached(motor.pos, cp.pos) then
 			checkpoint = i
@@ -5127,13 +6837,16 @@ local function checkCourse()
 			break
 		end
 	end
-	local touched, fresh = Sparks.check(motor.pos)
+	local touched, fresh
+	if not level.city then
+		touched, fresh = Sparks.check(motor.pos)
+	end
 	if touched then
 		Audio.play("ping", 2)
 		Hud.hint(if fresh and practice then "Spark found, but practice doesn't keep it. Get it in a full run."
 			elseif fresh then "Spark found. Finish the run to keep it." else "You already have this spark.")
 	end
-	if Levels.reached(motor.pos, level.goal) then
+	if Levels.reached(motor.pos, level.goal) and (checkpoint == #level.checkpoints or not level.city) then
 		finish()
 	end
 end
@@ -5162,6 +6875,10 @@ end
 Controls.onRespawn = function()
 	if not playing then
 		return
+	elseif roaming() then
+		place()
+	elseif level.city then
+		task.spawn(startCourse, level.id) -- a trial is short enough to take from the top
 	elseif race then
 		place() -- everyone in a race shares one clock
 	elseif checkpoint == 1 then
@@ -5177,7 +6894,11 @@ Controls.onRespawn = function()
 	end
 end
 Controls.onRestart = function()
-	if playing then
+	if playing and roaming() then
+		if lastTrial then
+			task.spawn(startCourse, lastTrial)
+		end
+	elseif playing then
 		if race then
 			Hud.hint("No restarts in a race. Use the last checkpoint instead.")
 		else
@@ -5188,6 +6909,16 @@ end
 Controls.onRace = function()
 	if not loading and not race and remotes then
 		remotes.Race:FireServer("join")
+	end
+end
+Controls.onUse = function()
+	if playing and roaming() then
+		local kind, item = Roam.at(motor.pos)
+		if kind == "trial" then
+			task.spawn(startCourse, item.id)
+		elseif kind == "hideout" then
+			openMenu()
+		end
 	end
 end
 Controls.onMenu = function()
@@ -5242,7 +6973,7 @@ RunService:BindToRenderStep("Runner", Enum.RenderPriority.Camera.Value + 1, func
 				Audio.play("ping", 1.6)
 				task.delay(0.8, Hud.countdown, nil)
 			end
-		elseif not started and (input.move.Magnitude > 0.1 or input.jumpPressed) then
+		elseif not started and not roaming() and (input.move.Magnitude > 0.1 or input.jumpPressed) then
 			started = true
 			if remotes and not practice then
 				remotes.StartRun:FireServer(level.id)
@@ -5285,7 +7016,11 @@ RunService:BindToRenderStep("Runner", Enum.RenderPriority.Camera.Value + 1, func
 			look = Look.forward()
 		end
 		if playing then
-			Hud.update(clock, motor, flow)
+			Hud.update(if roaming() then nil else clock, motor, flow)
+			if inCity() then
+				local gate = if roaming() then heading and heading.nodes[1] else level.nodes[checkpoint + 1]
+				Roam.update(motor.pos, motor.state == "Ground", gate)
+			end
 			Ghost.update(if offset then clock + offset else math.huge, dt)
 			Sparks.update(os.clock())
 		end
@@ -5338,14 +7073,21 @@ RunService:BindToRenderStep("Runner", Enum.RenderPriority.Camera.Value + 1, func
 	if not playing then
 		-- Behind the menu, drift over the course like a survey drone.
 		local t = os.clock()
-		local far = level.goal.Z - level.origin.Z
-		local a = 0.45 + 0.4 * math.sin(t * 0.035)
-		eye = level.origin + Vector3.new(14 * math.sin(t * 0.09), 52 + 5 * math.sin(t * 0.13), far * a)
-		camera.CFrame = CFrame.lookAt(eye, eye + Vector3.new(0.35 * math.sin(t * 0.06), -0.22, -1))
+		if inCity() then
+			-- High over wherever the runner stopped.
+			local a = t * 0.03
+			eye = motor.pos + Vector3.new(50 * math.sin(a), 62, 50 * math.cos(a))
+			camera.CFrame = CFrame.lookAt(eye, eye + Vector3.new(-math.sin(a + 0.5), -0.35, -math.cos(a + 0.5)))
+		else
+			local far = level.goal.Z - level.origin.Z
+			local a = 0.45 + 0.4 * math.sin(t * 0.035)
+			eye = level.origin + Vector3.new(14 * math.sin(t * 0.09), 52 + 5 * math.sin(t * 0.13), far * a)
+			camera.CFrame = CFrame.lookAt(eye, eye + Vector3.new(0.35 * math.sin(t * 0.06), -0.22, -1))
+		end
 		camera.Focus = CFrame.new(eye)
 		camera.FieldOfView = 70
 	end
-	Graphics.update(dt, eye, camera.CFrame.LookVector, if playing then motor.vel else Vector3.zero, level.origin, motor.world)
+	Graphics.update(dt, eye, camera.CFrame.LookVector, if playing then motor.vel else Vector3.zero, if inCity() then City.origin else level.origin, motor.world)
 	watchFrameRate(dt)
 	if playing then
 		hands:update(dt, camera.CFrame, motor, cam.stride, pos)
@@ -5364,11 +7106,31 @@ Graphics.Sky.onThunder = function()
 end
 Controls.start()
 Look.start()
+Roam.start()
 Hud.start(function()
 	Controls.onRace()
+end, function()
+	Controls.onUse()
 end)
-Menu.start(Levels, {
+Menu.start(Runs, {
 	pick = startCourse,
+	roam = function()
+		startRoam()
+	end,
+	guide = function(trial)
+		heading = trial
+		startRoam()
+	end,
+	travel = function(hideout)
+		if view and view.profile.hideouts[tostring(hideout.id)] then
+			startRoam({ pos = hideout.pos, face = Vector3.new(0, 0, -1) })
+		else
+			Menu.say("You have to find " .. hideout.name .. " on foot first. It is marked H on the map.")
+		end
+	end,
+	line = function(on)
+		Roam.line = on
+	end,
 	race = function()
 		if not remotes then
 			return
@@ -5468,15 +7230,24 @@ task.spawn(function()
 	setView(ask("GetProfile"))
 end)
 task.spawn(function()
-	Graphics.load(level)
 	local deadline = os.clock() + 4
 	while not view and os.clock() < deadline do
 		task.wait()
 	end
+	-- Someone new goes straight onto the first roof; the menu can wait. Everyone else
+	-- comes back to the city.
+	local new = view and view.profile.runs == 0
+	if view and not new then
+		level, motor = City, motors[City.id]
+		safe = { pos = City.hideouts[1].pos, face = Vector3.new(0, 0, -1) }
+		motor:reset(safe.pos)
+		previous = motor.pos
+		Sparks.set(City, view.profile.sparks[tostring(City.id)])
+	end
+	Graphics.load(level, motor.pos)
 	loading = false
 	Hud.loading(nil)
-	-- Someone new goes straight onto the first roof; the menu can wait.
-	if view and view.profile.runs == 0 then
+	if new then
 		startCourse(1)
 	else
 		openMenu()
@@ -5489,28 +7260,31 @@ end
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="34">
+        <Item class="ModuleScript" referent="38">
           <Properties>
             <string name="Name">Menu</string>
-            <string name="Source"><![CDATA[-- The menu between runs: courses, today's jobs, outfits, fastest times, settings,
+            <string name="Source"><![CDATA[-- The menu between runs: the city map, courses, today's jobs, outfits, fastest times, settings,
 -- and what the last run earned.
 local GuiService = game:GetService("GuiService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
 
+local City = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("City"))
 local Progress = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Progress"))
 local Hud = require(script.Parent:WaitForChild("Hud"))
 
 local Menu = {}
 local C, make, label, corner = Hud.Colors, Hud.make, Hud.label, Hud.corner
-local TABS = { "Courses", "Jobs", "Outfits", "Fastest", "Settings" }
-local PITCH = "A storm is coming in. Pick a shift and outrun it over the neon."
+local TABS = { "City", "Courses", "Jobs", "Outfits", "Fastest", "Settings" }
+local PITCH = "A storm is coming in. Take to the roofs, or pick a shift and outrun it over the neon."
 
 local menu, heading, detail, rankText, rankFill, streakText, tierButton
 local pages, tabs, cards, jobs, outfits, rows = {}, {}, {}, {}, {}, {}
 local levels, on, boardNote
 local board, boardTicket = 1, 0
+local all, order = {}, {} -- everything with a clock, by id and in menu order
+local trials, hideouts, here, boardName = {}, {}, nil, nil
 local resultLines, resultNext, resultUnlock, nextButton
 local last = 1
 
@@ -5558,14 +7332,102 @@ local function open(name)
 		page.Visible = key == name
 	end
 	for key, b in tabs do
+		if key == "roam" then
+			continue
+		end
 		b.BackgroundColor3 = if key == name then Color3.fromRGB(20, 96, 124) else C.panel
 	end
 	if name == "Fastest" then
 		Menu.loadBoard(board)
 	end
 	if UserInputService.GamepadEnabled and menu.Visible then
-		GuiService.SelectedObject = if name == "Result" then nextButton elseif name == "Courses" then cards[1].button else tabs[name]
+		GuiService.SelectedObject = if name == "Result" then nextButton elseif name == "City" then tabs.roam elseif name == "Courses" then cards[1].button else tabs[name]
 	end
+end
+
+-- The map is drawn from the same plots the runner stands on, north at the top.
+local function cityPage(page)
+	local SIZE = 264
+	local scale = SIZE / 800
+	local map = make("Frame", { Size = UDim2.fromOffset(SIZE, SIZE), BackgroundColor3 = C.ink, BackgroundTransparency = 0.2, BorderSizePixel = 0 }, page)
+	corner(map, 8)
+	local function place(pos)
+		return SIZE / 2 + (pos.X - City.origin.X) * scale, SIZE / 2 + (pos.Z - City.origin.Z) * scale
+	end
+	local tint = {
+		stacks = Color3.fromRGB(120, 84, 84),
+		exchange = Color3.fromRGB(62, 88, 140),
+		market = Color3.fromRGB(120, 60, 112),
+		yard = Color3.fromRGB(60, 104, 104),
+	}
+	for _, plot in City.plots do
+		local x, y = place(Vector3.new(plot.x, 0, plot.z))
+		-- Taller is lighter; a pale outline means there is a way inside.
+		local b = make("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromOffset(x, y),
+			Size = UDim2.fromOffset(plot.hx * 2 * scale, plot.hz * 2 * scale),
+			BackgroundColor3 = tint[plot.district]:Lerp(C.ink, 0.6 - math.clamp((plot.y + 12) / 160, 0, 0.6)),
+			BorderSizePixel = 0,
+		}, map)
+		if plot.theme then
+			make("UIStroke", { Color = C.text, Transparency = 0.45, Thickness = 1 }, b)
+		end
+	end
+	local function dot(pos, words, color, size)
+		local x, y = place(pos)
+		local d = make("TextButton", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromOffset(x, y),
+			Size = UDim2.fromOffset(size, size),
+			BackgroundColor3 = color,
+			Font = Enum.Font.GothamBold,
+			Text = words,
+			TextColor3 = C.ink,
+			TextSize = 12,
+			ZIndex = 3,
+		}, map)
+		corner(d, size // 2)
+		return d
+	end
+	for i, h in City.hideouts do
+		local d = dot(h.pos, "H", C.mint, 16)
+		d.Activated:Connect(function()
+			on.travel(h)
+		end)
+		local b = button(page, 284 + (i - 1) * 125, 236, 121, 30, h.name)
+		b.TextSize = 12
+		b.Activated:Connect(function()
+			on.travel(h)
+		end)
+		hideouts[i] = { dot = d, button = b, hideout = h }
+	end
+	for i, trial in City.trials do
+		local d = dot(trial.origin, tostring(i), C.cyan, 16)
+		d.Activated:Connect(function()
+			on.guide(trial)
+		end)
+		local y = 42 + (i - 1) * 24
+		local b = button(page, 284, y, 410, 21, "")
+		b.BackgroundTransparency = 0.3
+		b.Activated:Connect(function()
+			on.guide(trial)
+		end)
+		text(b, 10, 0, 220, 21, i .. "   " .. trial.name, 14, C.text)
+		local best = text(b, 230, 0, 170, 21, "", 13, C.dim, { TextXAlignment = Enum.TextXAlignment.Right })
+		local go = button(page, 700, y, 80, 21, "Run")
+		go.TextSize = 13
+		go.BackgroundColor3 = Color3.fromRGB(20, 96, 124)
+		go.Activated:Connect(function()
+			on.pick(trial.id)
+		end)
+		trials[i] = { dot = d, best = best, trial = trial }
+	end
+	here = dot(City.hideouts[1].pos, "", C.text, 9)
+	here.ZIndex = 4
+	tabs.roam = button(page, 284, 0, 200, 34, "Roam the city", Color3.fromRGB(122, 62, 24))
+	tabs.roam.Activated:Connect(on.roam)
+	text(page, 498, 0, 282, 34, "Pick a trial to be shown the way there, or Run to start it now.", 12, C.dim, { TextWrapped = true })
 end
 
 local function coursesPage(page)
@@ -5648,11 +7510,16 @@ local function outfitsPage(page)
 end
 
 local function boardPage(page)
-	for i, level in ipairs(levels) do
-		button(page, (i - 1) * 197, 0, 188, 30, level.name).Activated:Connect(function()
-			Menu.loadBoard(level.id)
-		end)
+	local function turn(by)
+		Menu.loadBoard(order[(table.find(order, board) + by - 1) % #order + 1])
 	end
+	button(page, 0, 0, 60, 30, "<").Activated:Connect(function()
+		turn(-1)
+	end)
+	boardName = text(page, 60, 0, 660, 30, "", 18, C.text, { TextXAlignment = Enum.TextXAlignment.Center })
+	button(page, 720, 0, 60, 30, ">").Activated:Connect(function()
+		turn(1)
+	end)
 	for i = 1, 10 do
 		local x, y = if i <= 5 then 2 else 400, 44 + ((i - 1) % 5) * 36
 		rows[i] = {
@@ -5687,13 +7554,16 @@ local function settingsPage(page)
 	cycle("Race invitations", { "on", "off" }, function(i)
 		on.invitations(i == 1)
 	end)
+	cycle("Guide line in the city", { "on", "off" }, function(i)
+		on.line(i == 1)
+	end)
 	local speeds = { 1, 1.5, 2, 0.5, 0.75 }
 	cycle("Look speed", { "normal", "fast", "fastest", "slowest", "slow" }, function(i)
 		on.sensitivity(speeds[i])
 	end)
-	text(page, 2, 176, 776, 20, "WASD move    SHIFT sprint    SPACE jump, climb    CTRL or C slide, roll    Q turn round", 15, C.text)
-	text(page, 2, 200, 776, 20, "R last checkpoint and reset timer    T restart course    J join a race    M menu", 15, C.dim)
-	text(page, 2, 224, 776, 20, "Gamepad: L2 sprint, A jump, B slide, X turn, Y checkpoint, D-pad menu, restart, race", 15, C.dim)
+	text(page, 2, 208, 776, 18, "WASD move    SHIFT sprint    SPACE jump, climb    CTRL or C slide, roll    Q turn round", 15, C.text)
+	text(page, 2, 228, 776, 18, "R last checkpoint and reset timer    T restart    E start a trial    J join a race    M menu", 15, C.dim)
+	text(page, 2, 248, 776, 18, "Gamepad: L2 sprint, A jump, B slide, X turn, Y checkpoint, R1 trial, D-pad menu, restart, race", 15, C.dim)
 end
 
 local function resultPage(page)
@@ -5712,8 +7582,13 @@ local function resultPage(page)
 	end)
 end
 
-function Menu.start(allLevels, callbacks)
-	levels, on = allLevels, callbacks
+function Menu.start(runs, callbacks)
+	levels, on, all = runs.courses, callbacks, runs.byId
+	for _, list in { runs.courses, runs.trials } do
+		for _, level in ipairs(list) do
+			table.insert(order, level.id)
+		end
+	end
 	local gui = Players.LocalPlayer:WaitForChild("PlayerGui"):WaitForChild("GaleShift")
 	-- Modal frees the mouse while the menu is open.
 	menu = make("TextButton", {
@@ -5744,12 +7619,12 @@ function Menu.start(allLevels, callbacks)
 	rankText = text(box, 560, 8, 220, 20, "Rank 1", 16, C.text, { TextXAlignment = Enum.TextXAlignment.Right })
 	rankFill = bar(box, 600, 34, 180, C.cyan)
 	for i, name in TABS do
-		tabs[name] = button(box, (i - 1) * 157, 94, 149, 32, name)
+		tabs[name] = button(box, (i - 1) * 131, 94, 125, 32, name)
 		tabs[name].Activated:Connect(function()
 			open(name)
 		end)
 	end
-	for name, build in { Courses = coursesPage, Jobs = jobsPage, Outfits = outfitsPage, Fastest = boardPage, Settings = settingsPage, Result = resultPage } do
+	for name, build in { City = cityPage, Courses = coursesPage, Jobs = jobsPage, Outfits = outfitsPage, Fastest = boardPage, Settings = settingsPage, Result = resultPage } do
 		pages[name] = make("Frame", {
 			Position = UDim2.fromOffset(0, 142),
 			Size = UDim2.fromOffset(780, 268),
@@ -5788,6 +7663,20 @@ function Menu.profile(view)
 		card.flow.Text = "Best flow  " .. (p.flow[tostring(id)] or 0)
 		card.sparks.Text = string.format("Sparks  %d / %d", count(p.sparks[tostring(id)]), #level.sparks)
 	end
+	for _, row in trials do
+		local t = p.bests[tostring(row.trial.id)]
+		local medal = t and Progress.medal(row.trial, t)
+		local aim = if not medal then "bronze" elseif medal == "bronze" then "silver" elseif medal == "silver" then "gold" else nil
+		row.best.Text = (if t then Hud.format(t) .. "   " else "") .. (if aim then aim .. " " .. Hud.format(row.trial.medals[aim]) else "gold")
+		row.best.TextColor3 = if medal then C.medal[medal] else C.dim
+		row.dot.BackgroundColor3 = if medal then C.medal[medal] else C.cyan
+	end
+	for _, h in hideouts do
+		local known = p.hideouts[tostring(h.hideout.id)]
+		h.button.Text = if known then h.hideout.name else "not found yet"
+		h.button.BackgroundTransparency = if known then 0 else 0.5
+		h.dot.BackgroundTransparency = if known then 0 else 0.6
+	end
 	for i, job in Progress.jobsFor(view.day) do
 		local have = p.jobs.have[job.id] or 0
 		jobs[i].text.Text = string.format(job.text, job.goal)
@@ -5809,6 +7698,7 @@ function Menu.profile(view)
 			then "Wearing"
 			elseif unlocked then "Wear"
 			elseif o.outfit.sparks then "Find " .. o.outfit.sparks .. " sparks"
+			elseif o.outfit.trials then "All " .. o.outfit.trials .. " city trials"
 			elseif o.outfit.streak then o.outfit.streak .. " days in a row"
 			else "Rank " .. o.outfit.rank
 	end
@@ -5818,7 +7708,8 @@ function Menu.loadBoard(id)
 	board = id
 	boardTicket += 1
 	local mine = boardTicket
-	boardNote.Text = levels[id].name .. ": loading"
+	boardName.Text = all[id].name
+	boardNote.Text = "Loading"
 	task.spawn(function()
 		local result = on.board(id)
 		if mine ~= boardTicket then
@@ -5830,14 +7721,10 @@ function Menu.loadBoard(id)
 			row.time.Text = if entry then Hud.format(entry.time) else ""
 			row.name.TextColor3 = if entry and entry.userId == Players.LocalPlayer.UserId then C.mint else C.text
 		end
-		boardNote.Text = levels[id].name
-			.. ": "
-			.. (
-				if not result then "could not be loaded."
-				elseif #result.rows == 0 then "no times yet. Yours could be first."
-				elseif result.global then "fastest times from every server."
-				else "fastest times in this server."
-			)
+		boardNote.Text = if not result then "These times could not be loaded."
+			elseif #result.rows == 0 then "No times yet. Yours could be first."
+			elseif result.global then "Fastest times from every server."
+			else "Fastest times in this server."
 	end)
 end
 
@@ -5846,7 +7733,15 @@ function Menu.show(title, words, color)
 	detail.Text = words or PITCH
 	detail.TextColor3 = color or C.dim
 	menu.Visible = true
-	open("Courses")
+	open("City")
+end
+
+-- Where the runner is on the map, or nil when not in the city.
+function Menu.here(pos)
+	here.Visible = pos ~= nil
+	if pos then
+		here.Position = UDim2.fromOffset(132 + (pos.X - City.origin.X) * 0.33, 132 + (pos.Z - City.origin.Z) * 0.33)
+	end
 end
 
 -- Straight after a finish; Menu.earned fills it in when the server answers.
@@ -5906,7 +7801,230 @@ return Menu
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="35">
+        <Item class="ModuleScript" referent="39">
+          <Properties>
+            <string name="Name">Roam</string>
+            <string name="Source"><![CDATA[-- The open city between runs: where trials start, hideouts, and the orange line that
+-- shows a way to wherever the runner is headed.
+local City = require(game:GetService("ReplicatedStorage"):WaitForChild("Shared"):WaitForChild("City"))
+local Progress = require(game:GetService("ReplicatedStorage"):WaitForChild("Shared"):WaitForChild("Progress"))
+
+local Roam = { line = true, goal = nil }
+
+local GUIDE = Color3.fromRGB(255, 128, 44)
+local CYAN, MINT = Color3.fromRGB(38, 208, 255), Color3.fromRGB(96, 255, 206)
+local MEDAL = { gold = Color3.fromRGB(255, 208, 92), silver = Color3.fromRGB(206, 212, 228), bronze = Color3.fromRGB(206, 138, 92) }
+local DASHES, SPACING = 30, 5
+local TOUCH = 12 -- how close counts as being at a marker; a sprint takes 11 studs to stop
+local UP = Vector3.new(0, 1, 0)
+
+local folder = Instance.new("Folder")
+folder.Name = "Markers"
+folder.Parent = workspace
+local markers = {} -- { kind, item, pos, column, ring, label, height }
+local dashes = {}
+local path, pathFrom, pathTo = nil, nil, nil -- points along the way, and the nodes it joins
+local along = 1 -- which leg of the path the runner is on
+
+local function part(name, size, color, transparency)
+	local p = Instance.new("Part")
+	p.Name = name
+	p.Anchored, p.CanCollide, p.CanQuery, p.CanTouch, p.CastShadow = true, false, false, false, false
+	p.Material = Enum.Material.Neon
+	p.Size, p.Color, p.Transparency = size, color, transparency
+	return p
+end
+
+local function marker(kind, item, pos, text)
+	local m = { kind = kind, item = item, pos = pos }
+	m.ring = part("Ring", Vector3.new(0.12, 14, 14), CYAN, 0.55)
+	m.ring.Shape = Enum.PartType.Cylinder
+	m.ring.CFrame = CFrame.new(pos + UP * 0.1) * CFrame.Angles(0, 0, math.pi / 2)
+	-- Starts above head height, so nobody runs with a light in their eyes.
+	m.column = part("Column", Vector3.new(120, 1.2, 1.2), CYAN, 0.7)
+	m.column.Shape = Enum.PartType.Cylinder
+	m.column.CFrame = CFrame.new(pos + UP * 72) * CFrame.Angles(0, 0, math.pi / 2)
+	local gui = Instance.new("BillboardGui")
+	gui.Size = UDim2.fromOffset(190, 44)
+	gui.StudsOffsetWorldSpace = UP * 8
+	gui.MaxDistance = 260
+	gui.LightInfluence = 0
+	local label = Instance.new("TextLabel")
+	label.BackgroundTransparency = 1
+	label.Size = UDim2.fromScale(1, 1)
+	label.Font = Enum.Font.GothamBold
+	label.TextSize = 16
+	label.TextStrokeTransparency = 0.5
+	label.Text = text
+	label.Parent = gui
+	gui.Adornee = m.ring
+	gui.Parent = m.ring
+	m.label, m.name = label, text
+	m.ring.Parent, m.column.Parent = folder, folder
+	table.insert(markers, m)
+end
+
+function Roam.start()
+	for _, trial in City.trials do
+		marker("trial", trial, trial.origin, trial.name)
+	end
+	for _, hideout in City.hideouts do
+		marker("hideout", hideout, hideout.pos, hideout.name)
+	end
+	for i = 1, DASHES do
+		dashes[i] = part("Dash", Vector3.new(0.5, 0.08, 2.4), GUIDE, 0.25)
+		dashes[i].Parent = folder
+	end
+	Roam.show(false)
+end
+
+-- Colours the markers by what the player has done.
+function Roam.set(profile)
+	for _, m in markers do
+		local color, text = CYAN, m.name
+		if m.kind == "trial" then
+			local best = profile and profile.bests[tostring(m.item.id)]
+			local medal = best and Progress.medal(m.item, best)
+			color = if medal then MEDAL[medal] else CYAN
+			text = m.name .. "\n" .. (if best then string.format("%.2fs", best) .. (if medal then "  " .. medal else "") else "time trial")
+		else
+			color = MINT
+			text = m.name .. "\nhideout" .. (if profile and profile.hideouts[tostring(m.item.id)] then "" else ", not found yet")
+		end
+		m.ring.Color, m.column.Color, m.label.TextColor3, m.label.Text = color, color, color, text
+	end
+end
+
+-- The line stays while a trial runs; the markers do not.
+function Roam.show(inCity, trial)
+	folder.Parent = if inCity then workspace else nil
+	for _, m in markers do
+		m.ring.Parent = if trial then nil else folder
+		m.column.Parent = if trial then nil else folder
+	end
+	path, pathFrom = nil, nil
+end
+
+-- The marker the runner is standing at.
+function Roam.at(feet)
+	for _, m in markers do
+		local d = feet - m.pos
+		if math.abs(d.Y) < 4 and Vector3.new(d.X, 0, d.Z).Magnitude < TOUCH then
+			return m.kind, m.item
+		end
+	end
+	return nil
+end
+
+-- The nearest trial without a time yet, or the nearest still short of gold.
+function Roam.suggest(feet, profile)
+	local best, score = nil, math.huge
+	for _, trial in City.trials do
+		local time = profile and profile.bests[tostring(trial.id)]
+		local medal = time and Progress.medal(trial, time)
+		if medal ~= "gold" then
+			local s = (trial.origin - feet).Magnitude + (if time then 2000 else 0)
+			if s < score then
+				best, score = trial, s
+			end
+		end
+	end
+	return best
+end
+
+-- Turns links into points the line can be laid along.
+function Roam.trace(links)
+	local points = { links[1].from.pos }
+	for _, l in links do
+		local last
+		for _, p in l.points do
+			if p.act == "rise" then
+				table.insert(points, Vector3.new(p.pos.X, l.from.pos.Y, p.pos.Z))
+				table.insert(points, p.pos)
+			elseif last and last.act == "jump" then
+				local a, b = last.pos, p.pos
+				if l.kind == "updraft" then
+					local mid = a:Lerp(b, 0.45)
+					table.insert(points, Vector3.new(mid.X, a.Y, mid.Z))
+					table.insert(points, Vector3.new(mid.X, b.Y + 3, mid.Z))
+				else
+					for k = 1, 3 do
+						local s = k / 4
+						table.insert(points, a:Lerp(b, s) + UP * (if l.kind == "cable" then 4 * (1 - s) else 20 * s * (1 - s)))
+					end
+				end
+				table.insert(points, b)
+			else
+				table.insert(points, p.pos)
+			end
+			last = p
+		end
+	end
+	return points
+end
+
+-- `to` is the node to head for, or nil for no line. `grounded` says the runner stands
+-- somewhere, which is when a new way is worked out.
+function Roam.update(feet, grounded, to)
+	if not Roam.line or not to then
+		path = nil
+	elseif grounded or not path then
+		local from = City.nodeAt(feet)
+		if from and (from ~= pathFrom or to ~= pathTo) then
+			pathFrom, pathTo, along = from, to, 1
+			local links = if from == to then nil else City.path(from, to)
+			path = links and #links > 0 and Roam.trace(links) or nil
+		end
+	end
+	if not path then
+		for _, d in dashes do
+			d.Transparency = 1
+		end
+		return
+	end
+	-- Closest place on the next few legs, never going backwards.
+	local best, leg, start = math.huge, along, path[along]
+	for i = along, math.min(along + 8, #path - 1) do
+		local a, b = path[i], path[i + 1]
+		local ab = b - a
+		local s = math.clamp((feet - a):Dot(ab) / math.max(ab:Dot(ab), 1e-3), 0, 1)
+		local p = a + ab * s
+		if (feet - p).Magnitude < best then
+			best, leg, start = (feet - p).Magnitude, i, p
+		end
+	end
+	along = leg
+	local used, skip = 0, 5
+	local a = start
+	for i = leg + 1, #path do
+		local b = path[i]
+		local len = (b - a).Magnitude
+		while len > 0.1 and skip <= len and used < DASHES do
+			used += 1
+			local p = a:Lerp(b, skip / len) + UP * 0.25
+			local way = b - a
+			-- Straight up has no heading of its own.
+			local aim = if math.abs(way.Unit.Y) > 0.98 then p + Vector3.new(0.05, way.Unit.Y, 0) else p + way
+			dashes[used].CFrame = CFrame.lookAt(p, aim)
+			dashes[used].Transparency = 0.2 + 0.7 * used / DASHES
+			skip += SPACING
+		end
+		skip -= len
+		a = b
+		if used == DASHES then
+			break
+		end
+	end
+	for i = used + 1, DASHES do
+		dashes[i].Transparency = 1
+	end
+end
+
+return Roam
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="ModuleScript" referent="40">
           <Properties>
             <string name="Name">Sparks</string>
             <string name="Source"><![CDATA[-- Hidden sparks on the current course. Ones already found are shown dimmed.
@@ -5949,7 +8067,7 @@ function Sparks.set(level, found)
 	end
 end
 
--- Returns true for a spark that is new to this player.
+-- For a spark just touched: true, whether it is new to this player, and its number.
 function Sparks.check(feet)
 	for i, s in shown do
 		if Levels.touches(feet, s.pos) then
@@ -5957,10 +8075,15 @@ function Sparks.check(feet)
 			s.shell:Destroy()
 			shown[i] = nil
 			Sparks.taken[i] = true
-			return true, not s.old
+			return true, not s.old, i
 		end
 	end
 	return false
+end
+
+function Sparks.clear()
+	folder:ClearAllChildren()
+	table.clear(shown)
 end
 
 function Sparks.update(t)
@@ -5978,7 +8101,7 @@ return Sparks
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="36">
+  <Item class="Workspace" referent="41">
     <Properties>
       <string name="Name">Workspace</string>
       <float name="FallenPartsDestroyHeight">-2000</float>

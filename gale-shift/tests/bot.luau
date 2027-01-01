@@ -33,6 +33,15 @@ function Bot:input(m, note)
 		self.i += 1
 	end
 	local to = flat(wp.pos - m.pos)
+	if wp.act == "rise" and self.rising then
+		-- Ride the air straight up, and only then move on.
+		input.look, input.move, input.sprint, input.jump = self.look, Vector3.new(), false, true
+		if m.pos.Y > wp.pos.Y then
+			self.rising = false
+			self.i += 1
+		end
+		return input
+	end
 	if self.turned > 0 then
 		self.turned -= DT
 		if self.turned <= 0 then
@@ -45,7 +54,7 @@ function Bot:input(m, note)
 		elseif to.Magnitude > 0.5 then
 			self.look = to.Unit
 		end
-		local near = to.Magnitude < (if wp.act == "turnjump" then 4 else 1.2)
+		local near = to.Magnitude < (wp.radius or if wp.act == "turnjump" then 4 else 1.2)
 		if wp.act == "roll" then
 			-- Timed by the fall, as a player would.
 			near = m.state == "Air" and m.vel.Y < -52
@@ -63,6 +72,10 @@ function Bot:input(m, note)
 				end
 				if wp.act == "jump" then
 					press("jump", 0.4)
+				elseif wp.act == "rise" then
+					press("jump", 0.4)
+					self.i -= 1
+					self.rising = true
 				elseif wp.act == "slide" or wp.act == "roll" then
 					press("crouch", wp.hold)
 				else

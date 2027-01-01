@@ -6,10 +6,12 @@ local SocialService = game:GetService("SocialService")
 local UserInputService = game:GetService("UserInputService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
+local City = require(Shared:WaitForChild("City"))
 local Flow = require(Shared:WaitForChild("Flow"))
 local Levels = require(Shared:WaitForChild("Levels"))
 local Motor = require(Shared:WaitForChild("Motor"))
 local Progress = require(Shared:WaitForChild("Progress"))
+local Runs = require(Shared:WaitForChild("Runs"))
 local Track = require(Shared:WaitForChild("Track"))
 local Audio = require(script.Parent:WaitForChild("Audio"))
 local Body = require(script.Parent:WaitForChild("Body"))
@@ -20,6 +22,7 @@ local Hands = require(script.Parent:WaitForChild("Hands"))
 local Look = require(script.Parent:WaitForChild("Look"))
 local Hud = require(script.Parent:WaitForChild("Hud"))
 local Menu = require(script.Parent:WaitForChild("Menu"))
+local Roam = require(script.Parent:WaitForChild("Roam"))
 local Sparks = require(script.Parent:WaitForChild("Sparks"))
 
 local player = Players.LocalPlayer
@@ -30,7 +33,13 @@ local motors = {}
 for _, level in ipairs(Levels) do
 	motors[level.id] = Motor.new(level.boxes, level.zips, level.killY)
 end
+-- The city and its trials are one place.
+motors[City.id] = Motor.new(City.boxes, City.zips, City.killY)
+for _, trial in City.trials do
+	motors[trial.id] = motors[City.id]
+end
 
+-- `level` is a course, a trial in the city, or the city itself while roaming.
 local level, motor = Levels[1], motors[1]
 local body, remotes
 local playing, loading = false, true -- nothing is drawn until the first city is ready
@@ -47,6 +56,10 @@ local invitations, invited = true, nil
 local lag, previous = 0, Vector3.zero
 local cam = { roll = 0, dip = 0, dipVel = 0, eye = 4.5, fov = BASE_FOV, sway = true, stride = 0 }
 local respawnAt
+local safe = nil -- { pos, face }: the last firm footing in the city
+local heading = nil -- the trial the guide line leads to
+local lastTrial -- what T runs again while roaming
+local saidAt -- the marker the prompt is for
 
 local hands = Hands.new()
 local watchFrameRate
@@ -62,7 +75,26 @@ beacon.Shape = Enum.PartType.Cylinder
 beacon.Size = Vector3.new(160, 1.6, 1.6)
 beacon.Parent = workspace
 
+local function roaming()
+	return level == City
+end
+
+local function inCity()
+	return level == City or level.city ~= nil
+end
+
 local function updateBeacon()
+	if roaming() then
+		beacon.Transparency = 1
+		local plot = City.plotAt(motor.pos)
+		local got = 0
+		for _ in view and view.profile.sparks[tostring(City.id)] or {} do
+			got += 1
+		end
+		Hud.progress(string.format("%s   sparks %d / %d", if plot then City.Districts[plot.district].name else "Over the avenue", got, #City.sparks))
+		return
+	end
+	beacon.Transparency = 0.75
 	local nextPoint = level.checkpoints[checkpoint + 1]
 	beacon.Color = if nextPoint then Hud.Colors.mint else Hud.Colors.copper
 	local pos = if nextPoint then nextPoint.pos else level.goal
@@ -71,14 +103,16 @@ local function updateBeacon()
 end
 
 local function place()
-	local cp = level.checkpoints[checkpoint]
+	local cp = if inCity() then safe else level.checkpoints[checkpoint]
 	motor:reset(cp.pos + Vector3.new(0, 0.1, 0))
 	flow:event("dead")
 	previous, lag, respawnAt = motor.pos, 0, nil
 	cam.roll, cam.dip, cam.dipVel = 0, 0, 0
 	Controls.clear()
 	Look.face(cp.face)
-	Hud.hint(cp.hint)
+	if not roaming() then
+		Hud.hint(level.checkpoints[checkpoint].hint)
+	end
 	Hud.blink()
 end
 
@@ -96,6 +130,7 @@ local function setView(new)
 		view = new
 		Menu.profile(view)
 		hands:dress(Progress.outfit(view.profile.outfit))
+		Roam.set(view.profile)
 	end
 end
 
@@ -138,11 +173,23 @@ local function startCourse(id, newRace)
 	loading = true
 	playing = false
 	Menu.hide()
-	Hud.loading("Loading " .. Levels[id].name)
-	Graphics.load(Levels[id])
+	local was = level
+	local new = Runs.byId[id]
+	-- Starting a trial where the runner stands needs no loading screen.
+	if not (new.city and inCity() and (motor.pos - new.origin).Magnitude < 60) then
+		Hud.loading("Loading " .. new.name)
+	end
+	Graphics.load(new, new.checkpoints[1].pos)
 	Hud.loading(nil)
 	loading = false
-	level, motor = Levels[id], motors[id]
+	level, motor = new, motors[id]
+	if new.city then
+		safe, lastTrial, heading = new.checkpoints[1], id, nil
+	end
+	Roam.show(new.city ~= nil, true)
+	Hud.prompt(nil)
+	Hud.card(nil)
+	saidAt = nil
 	checkpoint, clock, started = 1, 0, false
 	practice, offset = false, 0
 	race = newRace
@@ -151,7 +198,11 @@ local function startCourse(id, newRace)
 	runId += 1
 	Hud.teach = view == nil or view.profile.runs < 3
 	Hud.split(nil)
-	Sparks.set(level, view and view.profile.sparks[tostring(id)])
+	if not new.city then
+		Sparks.set(level, view and view.profile.sparks[tostring(id)])
+	elseif was ~= City and not was.city then
+		Sparks.set(City, view and view.profile.sparks[tostring(City.id)])
+	end
 	fetchGhost(id, runId)
 	playing = true
 	hands:show(true)
@@ -159,6 +210,45 @@ local function startCourse(id, newRace)
 	Controls.show(true)
 	updateBeacon()
 	place()
+end
+
+-- Free roam, from `spot` ({ pos, face }) or wherever the runner last stood.
+local function startRoam(spot)
+	if loading then
+		return
+	end
+	leaveRace()
+	local was = inCity()
+	loading, playing = true, false
+	Menu.hide()
+	spot = spot or safe or { pos = City.hideouts[1].pos, face = Vector3.new(0, 0, -1) }
+	if not was or not safe or (spot.pos - safe.pos).Magnitude > 80 then
+		Hud.loading("Out into the city")
+	end
+	Graphics.load(City, spot.pos)
+	Hud.loading(nil)
+	loading = false
+	level, motor, safe = City, motors[City.id], spot
+	practice, offset, started, clock = false, nil, false, 0
+	flow, path = Flow.new(), {}
+	runId += 1
+	saidAt = nil
+	Hud.teach = view == nil or view.profile.runs < 3
+	Hud.split(nil)
+	Hud.card(nil)
+	if not was then
+		Sparks.set(City, view and view.profile.sparks[tostring(City.id)])
+	end
+	Ghost.set(nil, City.origin)
+	Roam.show(true, false)
+	playing = true
+	hands:show(true)
+	Hud.show(true)
+	Controls.show(true)
+	updateBeacon()
+	place()
+	heading = heading or Roam.suggest(spot.pos, view and view.profile)
+	Hud.hint(if heading then "The orange line leads to " .. heading.name .. ". Go your own way any time." else "Every trial is gold. The city is yours.")
 end
 
 local function stopPlaying()
@@ -172,6 +262,7 @@ end
 local function openMenu()
 	stopPlaying()
 	leaveRace()
+	Menu.here(if inCity() then motor.pos else nil)
 	Menu.show()
 end
 
@@ -199,6 +290,41 @@ local function finish()
 		report.sparks[i] = Sparks.taken[i] == true
 	end
 	race = nil
+	if level.city then
+		-- No menu: the runner just carries on from the finish.
+		local aim = if not medal then "bronze" elseif medal == "bronze" then "silver" elseif medal == "silver" then "gold" else nil
+		local trial = level
+		local words = if aim then string.format("%.2fs away from %s. ", time - trial.medals[aim], aim) else ""
+		level, offset = City, nil
+		Ghost.hide()
+		Hud.split(nil)
+		Roam.show(true, false)
+		updateBeacon()
+		words = line .. "\n" .. words .. (if UserInputService.KeyboardEnabled then "T runs it again." else "RESTART runs it again.")
+		Hud.card(trial.name, words, color)
+		task.spawn(function()
+			local result = ask("FinishRun", id, time, report)
+			setView(result)
+			if runId ~= thisRun then
+				return
+			elseif not result then
+				Hud.card(trial.name, words .. "\n\nThis run was not recorded.", color)
+				return
+			end
+			local rows = { words, "" }
+			for _, e in result.earned do
+				table.insert(rows, string.format("+%d  %s", e[2], e[1]))
+			end
+			if result.isBest and result.previous then
+				table.insert(rows, 2, string.format("New best, by %.2fs.", result.previous - time))
+			elseif not result.isBest then
+				table.insert(rows, 2, "Your best is " .. Hud.format(result.profile.bests[tostring(id)]) .. ".")
+			end
+			Hud.card(trial.name, table.concat(rows, "\n"), color)
+			heading = Roam.suggest(motor.pos, result.profile)
+		end)
+		return
+	end
 	stopPlaying()
 	Menu.result(level, time, line, color)
 	task.spawn(function()
@@ -222,8 +348,69 @@ local function finish()
 	end)
 end
 
+-- Things the city itself keeps track of, roaming or in a trial.
+local function pickUp(kind, i, words)
+	Audio.play("ping", 2)
+	Hud.hint(words)
+	task.spawn(function()
+		local result = ask("Found", kind, i)
+		if not result then
+			Hud.hint("That could not be saved. Come back for it later.")
+			return
+		end
+		setView(result)
+		if result.xp then
+			Hud.hint(string.format("%s  +%d XP", words, result.xp))
+		end
+		if roaming() then
+			updateBeacon()
+		end
+	end)
+end
+
+local asked = {} -- hideouts reported this session
+local function checkCity()
+	if motor.state == "Ground" then
+		local plot = City.plotAt(motor.pos)
+		-- Well clear of the edge, so a respawn is never a fall.
+		if plot and math.abs(motor.pos.X - plot.x) < plot.hx - 4 and math.abs(motor.pos.Z - plot.z) < plot.hz - 4 then
+			local way = Vector3.new(motor.vel.X, 0, motor.vel.Z)
+			if plot ~= safe.plot and roaming() then
+				task.defer(updateBeacon)
+			end
+			safe = { pos = motor.pos, face = if way.Magnitude > 5 then way.Unit else Look.forward(), plot = plot }
+		end
+	end
+	local touched, fresh, i = Sparks.check(motor.pos)
+	if touched and fresh then
+		pickUp("spark", i, "Spark found.")
+	end
+	local kind, item = Roam.at(motor.pos)
+	if kind == "hideout" and view and not view.profile.hideouts[tostring(item.id)] and not asked[item.id] then
+		asked[item.id] = true
+		pickUp("hideout", item.id, item.name .. " found. Travel here from the map any time.")
+	end
+	if not roaming() then
+		return
+	end
+	if item ~= saidAt then
+		saidAt = item
+		local how = if UserInputService.KeyboardEnabled then "E   " else ""
+		Hud.prompt(if kind == "trial" then how .. "Start " .. item.name .. ": gold " .. Hud.format(item.medals.gold)
+			elseif kind == "hideout" then how .. "Open the map"
+			else nil)
+	end
+end
+
 local function checkCourse()
-	for i = #level.checkpoints, checkpoint + 1, -1 do
+	if inCity() then
+		checkCity()
+	end
+	if roaming() then
+		return
+	end
+	-- A course may be cut short; a trial's gates are touched one by one.
+	for i = if level.city then math.min(checkpoint + 1, #level.checkpoints) else #level.checkpoints, checkpoint + 1, -1 do
 		local cp = level.checkpoints[i]
 		if Levels.reached(motor.pos, cp.pos) then
 			checkpoint = i
@@ -236,13 +423,16 @@ local function checkCourse()
 			break
 		end
 	end
-	local touched, fresh = Sparks.check(motor.pos)
+	local touched, fresh
+	if not level.city then
+		touched, fresh = Sparks.check(motor.pos)
+	end
 	if touched then
 		Audio.play("ping", 2)
 		Hud.hint(if fresh and practice then "Spark found, but practice doesn't keep it. Get it in a full run."
 			elseif fresh then "Spark found. Finish the run to keep it." else "You already have this spark.")
 	end
-	if Levels.reached(motor.pos, level.goal) then
+	if Levels.reached(motor.pos, level.goal) and (checkpoint == #level.checkpoints or not level.city) then
 		finish()
 	end
 end
@@ -271,6 +461,10 @@ end
 Controls.onRespawn = function()
 	if not playing then
 		return
+	elseif roaming() then
+		place()
+	elseif level.city then
+		task.spawn(startCourse, level.id) -- a trial is short enough to take from the top
 	elseif race then
 		place() -- everyone in a race shares one clock
 	elseif checkpoint == 1 then
@@ -286,7 +480,11 @@ Controls.onRespawn = function()
 	end
 end
 Controls.onRestart = function()
-	if playing then
+	if playing and roaming() then
+		if lastTrial then
+			task.spawn(startCourse, lastTrial)
+		end
+	elseif playing then
 		if race then
 			Hud.hint("No restarts in a race. Use the last checkpoint instead.")
 		else
@@ -297,6 +495,16 @@ end
 Controls.onRace = function()
 	if not loading and not race and remotes then
 		remotes.Race:FireServer("join")
+	end
+end
+Controls.onUse = function()
+	if playing and roaming() then
+		local kind, item = Roam.at(motor.pos)
+		if kind == "trial" then
+			task.spawn(startCourse, item.id)
+		elseif kind == "hideout" then
+			openMenu()
+		end
 	end
 end
 Controls.onMenu = function()
@@ -351,7 +559,7 @@ RunService:BindToRenderStep("Runner", Enum.RenderPriority.Camera.Value + 1, func
 				Audio.play("ping", 1.6)
 				task.delay(0.8, Hud.countdown, nil)
 			end
-		elseif not started and (input.move.Magnitude > 0.1 or input.jumpPressed) then
+		elseif not started and not roaming() and (input.move.Magnitude > 0.1 or input.jumpPressed) then
 			started = true
 			if remotes and not practice then
 				remotes.StartRun:FireServer(level.id)
@@ -394,7 +602,11 @@ RunService:BindToRenderStep("Runner", Enum.RenderPriority.Camera.Value + 1, func
 			look = Look.forward()
 		end
 		if playing then
-			Hud.update(clock, motor, flow)
+			Hud.update(if roaming() then nil else clock, motor, flow)
+			if inCity() then
+				local gate = if roaming() then heading and heading.nodes[1] else level.nodes[checkpoint + 1]
+				Roam.update(motor.pos, motor.state == "Ground", gate)
+			end
 			Ghost.update(if offset then clock + offset else math.huge, dt)
 			Sparks.update(os.clock())
 		end
@@ -447,14 +659,21 @@ RunService:BindToRenderStep("Runner", Enum.RenderPriority.Camera.Value + 1, func
 	if not playing then
 		-- Behind the menu, drift over the course like a survey drone.
 		local t = os.clock()
-		local far = level.goal.Z - level.origin.Z
-		local a = 0.45 + 0.4 * math.sin(t * 0.035)
-		eye = level.origin + Vector3.new(14 * math.sin(t * 0.09), 52 + 5 * math.sin(t * 0.13), far * a)
-		camera.CFrame = CFrame.lookAt(eye, eye + Vector3.new(0.35 * math.sin(t * 0.06), -0.22, -1))
+		if inCity() then
+			-- High over wherever the runner stopped.
+			local a = t * 0.03
+			eye = motor.pos + Vector3.new(50 * math.sin(a), 62, 50 * math.cos(a))
+			camera.CFrame = CFrame.lookAt(eye, eye + Vector3.new(-math.sin(a + 0.5), -0.35, -math.cos(a + 0.5)))
+		else
+			local far = level.goal.Z - level.origin.Z
+			local a = 0.45 + 0.4 * math.sin(t * 0.035)
+			eye = level.origin + Vector3.new(14 * math.sin(t * 0.09), 52 + 5 * math.sin(t * 0.13), far * a)
+			camera.CFrame = CFrame.lookAt(eye, eye + Vector3.new(0.35 * math.sin(t * 0.06), -0.22, -1))
+		end
 		camera.Focus = CFrame.new(eye)
 		camera.FieldOfView = 70
 	end
-	Graphics.update(dt, eye, camera.CFrame.LookVector, if playing then motor.vel else Vector3.zero, level.origin, motor.world)
+	Graphics.update(dt, eye, camera.CFrame.LookVector, if playing then motor.vel else Vector3.zero, if inCity() then City.origin else level.origin, motor.world)
 	watchFrameRate(dt)
 	if playing then
 		hands:update(dt, camera.CFrame, motor, cam.stride, pos)
@@ -473,11 +692,31 @@ Graphics.Sky.onThunder = function()
 end
 Controls.start()
 Look.start()
+Roam.start()
 Hud.start(function()
 	Controls.onRace()
+end, function()
+	Controls.onUse()
 end)
-Menu.start(Levels, {
+Menu.start(Runs, {
 	pick = startCourse,
+	roam = function()
+		startRoam()
+	end,
+	guide = function(trial)
+		heading = trial
+		startRoam()
+	end,
+	travel = function(hideout)
+		if view and view.profile.hideouts[tostring(hideout.id)] then
+			startRoam({ pos = hideout.pos, face = Vector3.new(0, 0, -1) })
+		else
+			Menu.say("You have to find " .. hideout.name .. " on foot first. It is marked H on the map.")
+		end
+	end,
+	line = function(on)
+		Roam.line = on
+	end,
 	race = function()
 		if not remotes then
 			return
@@ -577,15 +816,24 @@ task.spawn(function()
 	setView(ask("GetProfile"))
 end)
 task.spawn(function()
-	Graphics.load(level)
 	local deadline = os.clock() + 4
 	while not view and os.clock() < deadline do
 		task.wait()
 	end
+	-- Someone new goes straight onto the first roof; the menu can wait. Everyone else
+	-- comes back to the city.
+	local new = view and view.profile.runs == 0
+	if view and not new then
+		level, motor = City, motors[City.id]
+		safe = { pos = City.hideouts[1].pos, face = Vector3.new(0, 0, -1) }
+		motor:reset(safe.pos)
+		previous = motor.pos
+		Sparks.set(City, view.profile.sparks[tostring(City.id)])
+	end
+	Graphics.load(level, motor.pos)
 	loading = false
 	Hud.loading(nil)
-	-- Someone new goes straight onto the first roof; the menu can wait.
-	if view and view.profile.runs == 0 then
+	if new then
 		startCourse(1)
 	else
 		openMenu()

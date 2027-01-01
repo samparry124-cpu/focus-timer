@@ -1,4 +1,4 @@
--- lune run tests/play.luau
+-- lune run tests/play.luau [courses | city]     (both if neither is named)
 -- Plays the whole game without Roblox: the real server and client scripts run against
 -- stand-in services, with the bot at the controls. Scenery is left out.
 local fs, luau, roblox, serde, process =
@@ -28,6 +28,9 @@ function taskLib.spawn(fn, ...)
 	local thread = if type(fn) == "thread" then fn else coroutine.create(fn)
 	resume(thread, ...)
 	return thread
+end
+function taskLib.defer(fn, ...)
+	return taskLib.spawn(fn, ...)
 end
 function taskLib.delay(t, fn, ...)
 	table.insert(queue, { at = now + t, thread = coroutine.create(fn), args = { ... }, who = localPlayer })
@@ -103,6 +106,8 @@ function Inst.__index(o, k)
 		return d.signals[k]
 	elseif d.set[k] ~= nil then
 		return d.set[k]
+	elseif k == "Position" and d.real:IsA("BasePart") then
+		return d.real.CFrame.Position
 	end
 	local child = o:FindFirstChild(k)
 	if child then
@@ -508,7 +513,7 @@ local function newGame(disk, outage)
 		me.asLocal(function()
 			client.run("src/client/Main.client.luau", path("src/client/Main"))
 		end)
-		me.levels = client.get("src/shared/Levels")
+		me.levels, me.city = client.get("src/shared/Levels"), client.get("src/shared/City")
 		-- The bot takes the controls over, for whichever course is being stepped.
 		local controls, motorLib = client.get("src/client/Controls"), client.get("src/shared/Motor")
 		local read, step, current = controls.read, motorLib.step, nil
@@ -532,6 +537,15 @@ local function newGame(disk, outage)
 		function me.resume(id, checkpoint, waypoint)
 			me.levels[id].resume = { [checkpoint] = waypoint }
 			me.bot, me.drive, current = Bot.new(me.levels[id], checkpoint), true, nil
+		end
+		-- Any route at all, given as waypoints.
+		function me.go(points)
+			local d = points[1].pos - me.feet()
+			me.bot = Bot.new({ route = points, checkpoints = { { face = V3.new(d.X, 0, d.Z).Unit } } }, 1)
+			me.drive = true
+		end
+		function me.feet()
+			return current.pos
 		end
 		function me.key(name)
 			me.asLocal(function()
@@ -575,6 +589,9 @@ local function newGame(disk, outage)
 		end
 		return me
 	end
+	function G.found(...)
+		return remotesFolder.Found:InvokeServer(...)
+	end
 	function G.leave(me)
 		table.remove(list, table.find(list, me.player))
 		me.player.Parent = nil
@@ -598,185 +615,338 @@ local function newGame(disk, outage)
 end
 
 -- The story --------------------------------------------------------------
-local disk = {}
-local g = newGame(disk)
-local ana = g.join(1, "Ana")
-ana.run(1)
-ana.drive = false
-check("someone new lands on the first roof", g.play(6, function()
-	return ana.sees("First Light   0 /") ~= nil
-end))
-g.play(3)
-check("the clock waits for the first move", ana.sees("0:00.00") ~= nil)
-check("new runners are told the keys", ana.sees("JUMP (Space)") ~= nil)
-ana.run(1)
-check("the run finishes", g.play(30, function()
-	return ana.sees("First Light clear") ~= nil
-end))
-g.play(1)
-check("the result is paid out", ana.sees("XP\n") ~= nil or ana.sees("+50  Finished") ~= nil)
-check("a gold run is called gold", ana.sees("gold medal") ~= nil)
-check("a first run ranks up", ana.sees("Rank 2") ~= nil or ana.sees("Rank 3") ~= nil)
-check("no warnings so far", #warnings == 0, warnings[1])
-
-ana.press("Run it again")
-ana.run(1)
-check("it can be run again at once", g.play(10, function()
-	return ana.sees("First Light   1 /") ~= nil
-end))
-check("the ghost runs too", ana.space:FindFirstChild("Ghost") ~= nil)
-check("checkpoints show the gap to the ghost", ana.sees("+0.") ~= nil or ana.sees("-0.") ~= nil)
-check("flow is scored on screen", g.play(20, function()
-	return ana.sees("flow") ~= nil and ana.sees("x1.5") ~= nil
-end))
-ana.key("M")
-g.play(0.2)
-check("M opens the menu", ana.sees("Crosswind") ~= nil)
-for _, tab in { "Jobs", "Outfits", "Fastest", "Settings", "Courses" } do
-	ana.press(tab)
-	g.play(0.2)
-end
-ana.press("Fastest")
-g.play(1)
-check("the board lists the time", ana.sees("User1") ~= nil)
-ana.press("Outfits")
-ana.press("Ember")
-g.play(0.5)
-check("an earned outfit can be worn", ana.player:GetAttribute("Outfit") == "ember", ana.player:GetAttribute("Outfit"))
-ana.press("Nightglass")
-g.play(0.5)
-check("a locked outfit cannot", ana.player:GetAttribute("Outfit") == "ember")
-ana.press("Settings")
-ana.press("Graphics: High")
-check("graphics can be changed", ana.graphics.tier == 1)
-
-for id, name in { [2] = "Crosswind", [3] = "Stormbreak" } do
-	ana.press("Courses")
-	ana.press(name)
-	ana.run(id)
-	check(name .. " can be finished in the full game", g.play(40, function()
-		return ana.sees(name .. " clear") ~= nil
+local function courses()
+	local disk = {}
+	local g = newGame(disk)
+	local ana = g.join(1, "Ana")
+	ana.run(1)
+	ana.drive = false
+	check("someone new lands on the first roof", g.play(6, function()
+		return ana.sees("First Light   0 /") ~= nil
+	end))
+	g.play(3)
+	check("the clock waits for the first move", ana.sees("0:00.00") ~= nil)
+	check("new runners are told the keys", ana.sees("JUMP (Space)") ~= nil)
+	ana.run(1)
+	check("the run finishes", g.play(30, function()
+		return ana.sees("First Light clear") ~= nil
 	end))
 	g.play(1)
-end
+	check("the result is paid out", ana.sees("XP\n") ~= nil or ana.sees("+50  Finished") ~= nil)
+	check("a gold run is called gold", ana.sees("gold medal") ~= nil)
+	check("a first run ranks up", ana.sees("Rank 2") ~= nil or ana.sees("Rank 3") ~= nil)
+	check("no warnings so far", #warnings == 0, warnings[1])
 
--- R part-way through
-ana.press("Courses")
-ana.press("First Light")
-ana.run(1)
-g.play(10, function()
-	return ana.sees("First Light   2 /") ~= nil
-end)
-ana.drive = false
-ana.key("R")
-g.play(0.3)
-check("R resets the timer at the checkpoint", ana.sees("0:00.00") ~= nil and ana.sees("Practice: First Light   2 /") ~= nil)
-ana.resume(1, 3, 4)
-check("practice can be finished", g.play(30, function()
-	return ana.sees("First Light practice") ~= nil
-end))
-g.play(1)
-ana.press("Courses")
-check("a practice time is not recorded", ana.sees("Best  0:13.90") ~= nil)
-ana.press("Over the night market")
-ana.run(1)
-g.play(4)
-ana.drive = false
-ana.key("T")
-g.play(1.5)
-check("T starts a full run again", ana.sees("Practice") == nil and ana.sees("0:00.00") ~= nil)
-
--- Looking round
-local function facing()
-	return ana.space.CurrentCamera.CFrame.LookVector
-end
-local was = facing()
-ana.mouse = roblox.Vector2.new(4, 0)
-g.play(0.25)
-ana.mouse = nil
-check("moving the mouse looks round with no button held", was:Dot(facing()) < 0.9 and facing().X > 0.3)
-check("the mouse is held during a run", ana.uis.MouseBehavior.Name == "LockCenter")
-was = facing()
-ana.key("Q")
-g.play(0.3)
-check("Q turns right round", was:Dot(facing()) < -0.95)
-ana.key("M")
-g.play(0.1)
-check("the mouse is free in the menu", ana.uis.MouseBehavior.Name == "Default" and ana.uis.MouseIconEnabled)
-
--- Two players race
-local ben = g.join(2, "Ben", 1)
-g.play(7)
-ben.key("M")
-ana.press("Courses")
-ana.press("Start a race")
-g.play(1)
-check("others are invited", ben.sees("press J") ~= nil)
-ben.key("J")
-g.play(1)
-check("joining is confirmed", ben.sees("2 joined") ~= nil)
-ana.drive, ben.drive = false, false
-g.play(19)
-local onGrid = ana.sees("   0 /") and ben.sees("   0 /")
-check("both are put on the line", onGrid ~= nil)
-local id
-for i, level in ipairs(ana.levels) do
-	if ana.sees(level.name .. "   0 /") then
-		id = i
+	ana.press("Run it again")
+	ana.run(1)
+	check("it can be run again at once", g.play(10, function()
+		return ana.sees("First Light   1 /") ~= nil
+	end))
+	check("the ghost runs too", ana.space:FindFirstChild("Ghost") ~= nil)
+	check("checkpoints show the gap to the ghost", ana.sees("+0.") ~= nil or ana.sees("-0.") ~= nil)
+	check("flow is scored on screen", g.play(20, function()
+		return ana.sees("flow") ~= nil and ana.sees("x1.5") ~= nil
+	end))
+	ana.key("M")
+	g.play(0.2)
+	check("M opens the menu", ana.sees("Roam the city") ~= nil)
+	for _, tab in { "Jobs", "Outfits", "Fastest", "Settings", "Courses" } do
+		ana.press(tab)
+		g.play(0.2)
 	end
-end
-check("nobody starts early", ana.sees("0:00.00") ~= nil and ben.sees("0:00.00") ~= nil)
-ana.run(id)
-ben.run(id)
-ben.drive = false
-g.play(6)
-ben.run(id)
-check("the faster one wins", g.play(40, function()
-	return ana.sees("place 1 in the race") ~= nil
-end))
-check("the other comes second", g.play(40, function()
-	return ben.sees("place 2 in the race") ~= nil
-end))
-check("friends are paid extra", ben.sees("Running with a friend") ~= nil)
-g.play(3)
+	ana.press("Fastest")
+	g.play(1)
+	check("the board lists the time", ana.sees("User1") ~= nil)
+	ana.press("Outfits")
+	ana.press("Ember")
+	g.play(0.5)
+	check("an earned outfit can be worn", ana.player:GetAttribute("Outfit") == "ember", ana.player:GetAttribute("Outfit"))
+	ana.press("Nightglass")
+	g.play(0.5)
+	check("a locked outfit cannot", ana.player:GetAttribute("Outfit") == "ember")
+	ana.press("Settings")
+	ana.press("Graphics: High")
+	check("graphics can be changed", ana.graphics.tier == 1)
 
--- A lone racer
-g.leave(ben)
-ana.press("Courses")
-ana.press("Start a race")
-g.play(17)
-check("a race with one runner is called off", ana.sees("Nobody else joined") ~= nil)
+	for id, name in { [2] = "Crosswind", [3] = "Stormbreak" } do
+		ana.press("Courses")
+		ana.press(name)
+		ana.run(id)
+		check(name .. " can be finished in the full game", g.play(40, function()
+			return ana.sees(name .. " clear") ~= nil
+		end))
+		g.play(1)
+	end
 
--- Progress survives; cheats and outages do not hurt it
-local xp = serde.decode("json", disk.Profiles_v1["2"]).v.xp
-check("leaving saves", xp > 0, xp)
-g.leave(ana)
-local before = disk.Profiles_v1["1"]
-local g2 = newGame(disk)
-ana = g2.join(1, "Ana")
-g2.play(7)
-check("a returning runner gets the menu and their rank", ana.sees("Best  0:1") ~= nil)
-g2.leave(ana)
-local g3 = newGame(disk, true)
-ana = g3.join(1, "Ana")
-g3.play(16)
-ana.run(1)
-if ana.sees("Crosswind") then
+	-- R part-way through
+	ana.press("Courses")
 	ana.press("First Light")
+	ana.run(1)
+	g.play(10, function()
+		return ana.sees("First Light   2 /") ~= nil
+	end)
+	ana.drive = false
+	ana.key("R")
+	g.play(0.3)
+	check("R resets the timer at the checkpoint", ana.sees("0:00.00") ~= nil and ana.sees("Practice: First Light   2 /") ~= nil)
+	ana.resume(1, 3, 4)
+	check("practice can be finished", g.play(30, function()
+		return ana.sees("First Light practice") ~= nil
+	end))
+	g.play(1)
+	ana.press("Courses")
+	check("a practice time is not recorded", ana.sees("Best  0:13.90") ~= nil)
+	ana.press("Over the night market")
+	ana.run(1)
+	g.play(4)
+	ana.drive = false
+	ana.key("T")
+	g.play(1.5)
+	check("T starts a full run again", ana.sees("Practice") == nil and ana.sees("0:00.00") ~= nil)
+
+	-- Looking round
+	local function facing()
+		return ana.space.CurrentCamera.CFrame.LookVector
+	end
+	local was = facing()
+	ana.mouse = roblox.Vector2.new(4, 0)
+	g.play(0.25)
+	ana.mouse = nil
+	check("moving the mouse looks round with no button held", was:Dot(facing()) < 0.9 and facing().X > 0.3)
+	check("the mouse is held during a run", ana.uis.MouseBehavior.Name == "LockCenter")
+	was = facing()
+	ana.key("Q")
+	g.play(0.3)
+	check("Q turns right round", was:Dot(facing()) < -0.95)
+	ana.key("M")
+	g.play(0.1)
+	check("the mouse is free in the menu", ana.uis.MouseBehavior.Name == "Default" and ana.uis.MouseIconEnabled)
+
+	-- Two players race
+	local ben = g.join(2, "Ben", 1)
+	g.play(7)
+	ben.key("M")
+	ana.press("Courses")
+	ana.press("Start a race")
+	g.play(1)
+	check("others are invited", ben.sees("press J") ~= nil)
+	ben.key("J")
+	g.play(1)
+	check("joining is confirmed", ben.sees("2 joined") ~= nil)
+	ana.drive, ben.drive = false, false
+	g.play(19)
+	local onGrid = ana.sees("   0 /") and ben.sees("   0 /")
+	check("both are put on the line", onGrid ~= nil)
+	local id
+	for i, level in ipairs(ana.levels) do
+		if ana.sees(level.name .. "   0 /") then
+			id = i
+		end
+	end
+	check("nobody starts early", ana.sees("0:00.00") ~= nil and ben.sees("0:00.00") ~= nil)
+	ana.run(id)
+	ben.run(id)
+	ben.drive = false
+	g.play(6)
+	ben.run(id)
+	check("the faster one wins", g.play(40, function()
+		return ana.sees("place 1 in the race") ~= nil
+	end))
+	check("the other comes second", g.play(40, function()
+		return ben.sees("place 2 in the race") ~= nil
+	end))
+	check("friends are paid extra", ben.sees("Running with a friend") ~= nil)
+	g.play(3)
+
+	-- A lone racer
+	g.leave(ben)
+	ana.press("Courses")
+	ana.press("Start a race")
+	g.play(17)
+	check("a race with one runner is called off", ana.sees("Nobody else joined") ~= nil)
+
+	-- Progress survives; cheats and outages do not hurt it
+	local xp = serde.decode("json", disk.Profiles_v1["2"]).v.xp
+	check("leaving saves", xp > 0, xp)
+	g.leave(ana)
+	local before = disk.Profiles_v1["1"]
+	local g2 = newGame(disk)
+	ana = g2.join(1, "Ana")
+	g2.play(7)
+	ana.press("Courses")
+	check("a returning runner gets the menu and their rank", ana.sees("Best  0:1") ~= nil)
+	g2.leave(ana)
+	local g3 = newGame(disk, true)
+	ana = g3.join(1, "Ana")
+	g3.play(16)
+	ana.run(1)
+	if ana.sees("Crosswind") then
+		ana.press("First Light")
+	end
+	g3.play(40, function()
+		return ana.sees("First Light clear") ~= nil
+	end)
+	g3.play(1)
+	g3.leave(ana)
+	check("an outage never overwrites a saved profile", disk.Profiles_v1["1"] == before)
+	local g4 = newGame(nil)
+	ana = g4.join(3, "Cy")
+	g4.play(6)
+	ana.run(1)
+	check("it works unpublished", g4.play(30, function()
+		return ana.sees("+50  Finished") ~= nil
+	end))
 end
-g3.play(40, function()
-	return ana.sees("First Light clear") ~= nil
-end)
-g3.play(1)
-g3.leave(ana)
-check("an outage never overwrites a saved profile", disk.Profiles_v1["1"] == before)
-local g4 = newGame(nil)
-ana = g4.join(3, "Cy")
-g4.play(6)
-ana.run(1)
-check("it works unpublished", g4.play(30, function()
-	return ana.sees("+50  Finished") ~= nil
-end))
+
+local function city()
+	local disk = { Profiles_v1 = { ["1"] = serde.encode("json", { v = { xp = 10, runs = 2, bests = {}, sparks = {} } }) } }
+	local g = newGame(disk)
+	local ana = g.join(1, "Ana")
+	g.play(4)
+	local City = ana.city
+	local function saved()
+		return serde.decode("json", disk.Profiles_v1["1"]).v
+	end
+	-- Follows links from wherever she stands, then any extra points.
+	local function way(from, to, extra)
+		local points = {}
+		for _, l in City.path(from, to) or {} do
+			table.move(l.points, 1, #l.points, #points + 1, points)
+		end
+		table.move(extra or {}, 1, #(extra or {}), #points + 1, points)
+		ana.go(points)
+	end
+	local function near(pos, r)
+		return (ana.feet() - pos).Magnitude < r
+	end
+
+	check("a returning runner opens on the city map", ana.sees("Roam the city") ~= nil and ana.sees("Washday") ~= nil)
+	check("the first hideout is theirs already", ana.sees("The Drying Room") ~= nil and ana.sees("not found yet") ~= nil)
+	ana.press("not found yet")
+	g.play(0.1)
+	check("the others have to be found", ana.sees("on foot first") ~= nil)
+	ana.press("Washday")
+	g.play(1.5)
+	check("roaming has no clock", ana.sees("0:00.00") == nil and ana.sees("The Stacks   sparks 0 /") ~= nil)
+	check("the line leads to the chosen trial", ana.sees("leads to Washday") ~= nil)
+	local dash = ana.space.Markers:FindFirstChild("Dash")
+	check("the line is drawn", dash ~= nil and dash.Transparency < 1 and (dash.Position - ana.feet()).Magnitude < 15)
+
+	-- A trial, from the street marker to the finish, without a menu
+	local trial = City.trials[1]
+	way(City.at(4, 2), trial.nodes[1], { { pos = trial.origin, radius = 2 } })
+	check("running there brings up the prompt", g.play(15, function()
+		return ana.sees("Start Washday") ~= nil
+	end))
+	g.play(1)
+	ana.drive = false
+	ana.key("E")
+	g.play(1.2)
+	check("E starts it", ana.sees("Washday   0 / 3") ~= nil and ana.sees("0:00.00") ~= nil)
+	local points = {}
+	for _, l in City.route(trial) do
+		table.move(l.points, 1, #l.points, #points + 1, points)
+	end
+	ana.go(points)
+	check("gates count in order", g.play(20, function()
+		return ana.sees("Washday   1 / 3") ~= nil
+	end))
+	check("it finishes", g.play(30, function()
+		return ana.sees("0:2") ~= nil and ana.sees("runs it again") ~= nil
+	end), ana.feet())
+	g.play(1)
+	check("the result is paid without leaving the city", ana.sees("+50  Finished") ~= nil and ana.sees("sparks 0 /") ~= nil and ana.sees("Roam the city") == nil)
+	check("a clean run is gold", ana.sees("gold") ~= nil)
+	ana.drive = false
+	ana.key("T")
+	g.play(1)
+	check("T runs it again, with a ghost", ana.sees("Washday   0 / 3") ~= nil)
+	ana.go(points)
+	g.play(3)
+	check("the ghost shows", ana.space:FindFirstChild("Ghost") ~= nil)
+	ana.drive = false
+	ana.key("R")
+	g.play(1.2)
+	check("R puts a trial back to zero", ana.sees("Washday   0 / 3") ~= nil and ana.sees("0:00.00") ~= nil and near(trial.origin, 3))
+	ana.key("M")
+	g.play(0.3)
+	ana.press("Roam the city")
+	g.play(1.5)
+	check("the menu leads back out of a trial", ana.sees("sparks 0 /") ~= nil and ana.sees("0:00.00") == nil)
+
+	-- A spark on an open roof
+	local spark, node
+	for _, s in City.sparks do
+		local n = City.nodeAt(s)
+		if not n.plot.theme and City.path(City.nodeAt(ana.feet()), n) and (not node or (s - ana.feet()).Magnitude < (spark - ana.feet()).Magnitude) then
+			spark, node = s, n
+		end
+	end
+	way(City.nodeAt(ana.feet()), node, { { pos = spark - V3.new(0, 2.5, 0), radius = 2 } })
+	check("a spark is kept the moment it is touched", g.play(30, function()
+		return ana.sees("sparks 1 /") ~= nil
+	end))
+	g.play(0.5)
+	check("and pays at once", ana.sees("Spark found.  +40 XP") ~= nil)
+
+	-- Off the edge
+	local ledge = City.nodeAt(ana.feet())
+	ana.go({ { pos = ledge.pos + V3.new(300, 0, 0) } })
+	local lowest = 0
+	g.play(6, function()
+		lowest = math.min(lowest, ana.feet().Y)
+		return lowest < City.killY + 2
+	end)
+	ana.drive = false
+	g.play(1.5)
+	local spot = City.nodeAt(ana.feet())
+	check("a fall puts her back on firm ground", lowest < City.killY + 2 and spot ~= nil and math.abs(ana.feet().Y - spot.pos.Y) < 14, ana.feet())
+
+	-- Another hideout, then back by the map
+	way(spot, City.hideouts[2].node, { { pos = City.hideouts[2].pos, radius = 3 } })
+	check("a new hideout is found on foot", g.play(60, function()
+		return ana.sees("Floor Nine found") ~= nil
+	end), ana.feet())
+	g.play(0.5)
+	ana.drive = false
+	check("standing in one offers the map", ana.sees("Open the map") ~= nil)
+	ana.key("E")
+	g.play(0.5)
+	ana.press("The Drying Room")
+	g.play(1.5)
+	check("and the map travels between them", near(City.hideouts[1].pos, 5), ana.feet())
+
+	ana.key("M")
+	ana.press("Fastest")
+	for _ = 1, 3 do
+		ana.press(">")
+	end
+	g.play(1)
+	check("trials have their own boards", ana.sees("Washday") ~= nil and ana.sees("User1") ~= nil)
+	check("no warnings in the city", #warnings == 0, warnings[1])
+
+	-- Cheating: a spark on the far side of the city
+	ana.asLocal(function()
+		check("sparks cannot be claimed from afar", g.found("spark", #City.sparks) == nil)
+	end)
+	g.leave(ana)
+	local p = saved()
+	check("it is all saved", p.bests["11"] ~= nil and p.sparks["10"] ~= nil and p.hideouts["2"] == true and p.hideouts["1"] == true)
+	local g2 = newGame(disk)
+	ana = g2.join(1, "Ana")
+	g2.play(4)
+	ana.press("Roam the city")
+	g2.play(1.5)
+	check("and there next time", ana.sees("sparks 1 /") ~= nil)
+end
+
+local only = process.args[1]
+if only ~= "city" then
+	courses()
+end
+if only ~= "courses" then
+	city()
+end
 
 print(if failed == 0 then "\nAll passed" else "\n" .. failed .. " failed")
 process.exit(if failed == 0 then 0 else 1)

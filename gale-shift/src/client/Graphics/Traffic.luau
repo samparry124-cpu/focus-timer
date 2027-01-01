@@ -56,6 +56,7 @@ local function car(rng, i)
 		id = vehicle(list),
 		-- Oncoming on the left, away on the right, clear of the roofs and walls.
 		dir = side,
+		cross = i % 4 < 2, -- which avenue it takes in the open city
 		x = side * (if low then Kit.between(rng, 24, 40) else Kit.between(rng, 29, 44)),
 		y = if low then Kit.between(rng, -64, -52) else -34 + rng:NextInteger(0, 5) * 15,
 		at = rng:NextNumber() * LENGTH,
@@ -128,22 +129,30 @@ function Traffic.airship(ctx, level)
 	end)
 end
 
-function Traffic.update(t, dt, eye, origin)
+-- In the open city the cars keep to the two avenues, below the lowest roof.
+local function avenue(c, t, origin)
+	local along = (if c.dir > 0 then 750 - c.at else c.at - 750)
+	local side = c.dir * (7 + c.x * c.dir % 8)
+	local cf = CFrame.new(side, origin.Y - 60 + c.y % 31 + math.sin(t * 1.1 + c.phase) * 0.6, along)
+	return CFrame.new(origin.X, 0, origin.Z) * CFrame.Angles(0, if c.cross then math.pi / 2 else 0, 0) * cf
+end
+
+function Traffic.update(t, dt, eye, origin, city)
 	local poses = {}
 	local start = origin.Z + 250
 	for _, c in cars do
 		c.at = (c.at + c.speed * dt) % LENGTH
 		local z = if c.dir > 0 then start - c.at else start - LENGTH + c.at
 		local sway = math.sin(t * 0.8 + c.phase)
-		local cf = CFrame.new(origin.X + c.x + sway * 0.8, origin.Y + c.y + math.sin(t * 1.1 + c.phase) * 0.6, z)
+		local cf = if city then avenue(c, t, origin) else CFrame.new(origin.X + c.x + sway * 0.8, origin.Y + c.y + math.sin(t * 1.1 + c.phase) * 0.6, z)
 		poses[c.id] = cf * CFrame.Angles(0, if c.dir < 0 then math.pi else 0, 0) * CFrame.Angles(0, 0, -sway * 0.05)
 	end
 	for i, d in drones do
 		-- They keep pace with the runner, off to the side and above.
 		local a = t * 0.25 + d.phase
 		local at = Vector3.new(
-			origin.X + d.side * (24 + 5 * math.sin(a * 1.7)),
-			origin.Y + 32 + 7 * math.sin(a * 1.3 + i),
+			(if city then eye.X else origin.X) + d.side * (24 + 5 * math.sin(a * 1.7)),
+			(if city then eye.Y else origin.Y) + 32 + 7 * math.sin(a * 1.3 + i),
 			eye.Z - 50 - i * 18 + 22 * math.sin(a)
 		)
 		poses[d.id] = CFrame.new(at) * CFrame.Angles(0, math.sin(a) * 1.2, math.sin(t * 2 + i) * 0.06)

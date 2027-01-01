@@ -1,17 +1,17 @@
--- Fastest times on each course, across every server when the place is published
+-- Fastest times on each course and time trial, across every server when the place is published
 -- and among the players here when it is not.
 local DataStoreService = game:GetService("DataStoreService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
-local Levels = require(ReplicatedStorage.Shared.Levels)
+local Runs = require(ReplicatedStorage.Shared.Runs)
 local Profiles = require(script.Parent.Profiles)
 
 local Board = {}
 local SIZE, FRESH = 10, 60
 local stores, cache, names, busy = {}, {}, {}, {}
 
-for id in ipairs(Levels) do
+for id in Runs.byId do
 	local ok, store = pcall(DataStoreService.GetOrderedDataStore, DataStoreService, "Times_v1_" .. id)
 	stores[id] = if ok then store else nil
 end

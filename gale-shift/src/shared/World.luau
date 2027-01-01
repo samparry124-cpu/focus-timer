@@ -6,8 +6,16 @@ World.__index = World
 
 local EPS = 1e-6
 
+-- Boxes are filed by the squares of ground they stand over, so a city costs no more
+-- to run through than a single course.
+local CELL = 20
+
+local function key(i, k)
+	return i * 65536 + k
+end
+
 function World.new(boxes)
-	local solids, drafts = {}, {}
+	local solids, drafts, cells = {}, {}, {}
 	for _, b in boxes do
 		local entry = {
 			cf = b.cf,
@@ -20,9 +28,22 @@ function World.new(boxes)
 			table.insert(drafts, entry)
 		elseif b.solid ~= false then
 			table.insert(solids, entry)
+			entry.order = #solids
+			-- Extent of the turned box along world X and Z.
+			local h = entry.half
+			local x, y, z = b.cf:VectorToWorldSpace(Vector3.new(h.X, 0, 0)), b.cf:VectorToWorldSpace(Vector3.new(0, h.Y, 0)), b.cf:VectorToWorldSpace(Vector3.new(0, 0, h.Z))
+			local ex = math.abs(x.X) + math.abs(y.X) + math.abs(z.X)
+			local ez = math.abs(x.Z) + math.abs(y.Z) + math.abs(z.Z)
+			for i = (entry.pos.X - ex) // CELL, (entry.pos.X + ex) // CELL do
+				for k = (entry.pos.Z - ez) // CELL, (entry.pos.Z + ez) // CELL do
+					local id = key(i, k)
+					cells[id] = cells[id] or {}
+					table.insert(cells[id], entry)
+				end
+			end
 		end
 	end
-	return setmetatable({ solids = solids, drafts = drafts }, World)
+	return setmetatable({ solids = solids, drafts = drafts, cells = cells, stamp = 0 }, World)
 end
 
 local function distanceTo(box, p)
@@ -33,15 +54,35 @@ local function distanceTo(box, p)
 	return math.sqrt(x * x + y * y + z * z)
 end
 
+local function byOrder(a, b)
+	return a.order < b.order
+end
+
 -- Solid boxes within `r` of `p`.
 function World:near(p, r)
 	local out = {}
-	for _, b in self.solids do
-		if (b.pos - p).Magnitude <= b.radius + r and distanceTo(b, p) <= r then
-			table.insert(out, b)
+	self.stamp += 1
+	local stamp = self.stamp
+	for i = (p.X - r) // CELL, (p.X + r) // CELL do
+		for k = (p.Z - r) // CELL, (p.Z + r) // CELL do
+			for _, b in self.cells[key(i, k)] or {} do
+				if b.stamp ~= stamp then
+					b.stamp = stamp
+					if (b.pos - p).Magnitude <= b.radius + r and distanceTo(b, p) <= r then
+						table.insert(out, b)
+					end
+				end
+			end
 		end
 	end
+	-- Same order every time, whichever square a box was found in.
+	table.sort(out, byOrder)
 	return out
+end
+
+-- Everything standing over or under a point, for straight-down rays.
+function World:column(p)
+	return self.cells[key(p.X // CELL, p.Z // CELL)] or {}
 end
 
 function World:inUpdraft(p)

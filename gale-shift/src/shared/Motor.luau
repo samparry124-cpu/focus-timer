@@ -367,8 +367,12 @@ function Motor:stepGround(dt, input)
 			self.vel = flat(self.vel)
 			self:stick()
 			return
+		elseif align < -0.2 then
+			-- Stopped: set off the new way. Steering alone can't turn exactly round.
+			dir, align = wish, 1
+		else
+			dir, align = steer(dir, wish, T.turnRate * dt)
 		end
-		dir, align = steer(dir, wish, T.turnRate * dt)
 		if align < 0.9 then
 			speed = math.max(speed - (1 - align) * 50 * dt, 0)
 		end

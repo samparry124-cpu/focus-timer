@@ -2,7 +2,7 @@
 
 A first-person free-running game for Roblox. A storm is rolling in over a neon megacity,
 and you cross the rooftops against the clock: wall-runs, vaults, slides, cables and columns
-of rising air.
+of rising air. Roam an open city of a hundred buildings, or run three set courses.
 
 It is an original game, with its own setting, look and courses.
 
@@ -23,7 +23,8 @@ Security → Enable Studio Access to API Services**.
 | Turn round | Q | X |
 | Last checkpoint, and reset the timer | R | Y |
 | Restart the course | T | D-pad up |
-| Menu | M | D-pad down |
+| Start a trial, or open the map in a hideout | E | R1 |
+| Menu and city map | M | D-pad down |
 | Join a race | J | D-pad right |
 
 Just move the mouse to look. Look speed is in the settings.
@@ -35,9 +36,16 @@ Phones and tablets get on-screen buttons, where sprint is a toggle. Low rails ar
 
 ## What there is to do
 
+- **The open city:** four districts of rooftops, every one linked to the next. Seventeen buildings
+  can be run through: in at one side, over the counter, out at another, or up the vent to the roof.
+- **Time trials:** eight in the city. Run to a marker, press E and touch each gate in order; the way
+  between them is up to you. You carry on from the finish with no menu in the way. In a trial, R
+  and T both take you back to the start with the timer at zero.
+- **Guide line:** dashes of orange light show one way to where you are headed. It can be turned off.
+- **Hideouts:** four. Find one on foot and you can travel back to it from the map.
 - **Flow:** link different moves without stopping to build a multiplier, up to x4.
 - **Ghosts:** race your own best run, or the fastest runner's.
-- **Sparks:** five hidden on each course.
+- **Sparks:** five hidden on each course and 37 in the city, which are kept as soon as you touch them.
 - **Ranks and outfits:** every finished run pays XP. Outfits change colours only, never speed.
 - **Jobs:** three a day, the same for everyone, plus a bonus for playing on days in a row.
 - **Races:** start one from the menu, or join when one opens. They need two runners.
@@ -52,8 +60,13 @@ runs slowly, until you pick one.
 
 - `src/shared/Motor.luau`: how movement feels. Every number is in the table at the top.
 - `src/shared/Levels.luau`: the courses, medals and hints.
+- `src/shared/City.luau`: the open city as data. Roof heights, which buildings have an inside, what
+  furnishes them, hideouts and trials are tables near the top and bottom; the links between roofs
+  are worked out from the heights.
+- `src/client/Roam.luau`: markers and the guide line.
 - `src/client/Graphics/`: everything you see. `Kit` has the colours, `Course` dresses the route,
-  `Skyline` and `Signs` build the city, and `Sky`, `Rain` and `Traffic` bring it to life.
+  `Skyline` and `Signs` build what surrounds it, `Town` and `Furniture` build the open city around the
+  runner as they move, and `Sky`, `Rain` and `Traffic` bring it to life.
 - `src/shared/Flow.luau` and `src/shared/Progress.luau`: what moves score, and XP, jobs and outfits.
 - `src/server/`: saving, checking finished runs, the board and races.
 - `src/client/`: camera, hands, sound, controls and menus.
@@ -63,10 +76,12 @@ Build with [Rojo](https://rojo.space), and test with [Lune](https://github.com/l
 ```
 rojo build default.project.json -o GaleShift.rbxlx
 lune run tests/run.luau
+lune run tests/city.luau
 lune run tests/play.luau
 ```
 
 `play.luau` plays the whole game, server and client, against stand-in Roblox services.
-`run.luau` runs the real movement code. A bot has to finish every course from
+`city.luau` makes the bot run every link between two roofs, every trial, and then play carelessly to look
+for places to get stuck. `run.luau` runs the real movement code. A bot has to finish every course from
 every checkpoint, so they fail if a change makes a jump impossible. Move a course's `L.go`
 waypoints along with its platforms.

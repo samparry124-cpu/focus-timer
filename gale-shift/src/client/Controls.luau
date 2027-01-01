@@ -3,7 +3,7 @@ local GuiService = game:GetService("GuiService")
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 
-local Controls = { onRespawn = nil, onRestart = nil, onMenu = nil, onRace = nil }
+local Controls = { onRespawn = nil, onRestart = nil, onMenu = nil, onRace = nil, onUse = nil }
 
 local KEYS = {
 	[Enum.KeyCode.Space] = "jump",
@@ -23,6 +23,8 @@ local KEYS = {
 	[Enum.KeyCode.DPadDown] = "menu",
 	[Enum.KeyCode.J] = "race",
 	[Enum.KeyCode.DPadRight] = "race",
+	[Enum.KeyCode.E] = "use",
+	[Enum.KeyCode.ButtonR1] = "use",
 }
 
 local held = {} -- [action] = number of keys holding it
@@ -37,6 +39,7 @@ local function press(action)
 		elseif action == "restart" then Controls.onRestart
 		elseif action == "menu" then Controls.onMenu
 		elseif action == "race" then Controls.onRace
+		elseif action == "use" then Controls.onUse
 		else nil
 	if callback then
 		callback()

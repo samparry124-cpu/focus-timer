@@ -38,7 +38,7 @@ function Sparks.set(level, found)
 	end
 end
 
--- Returns true for a spark that is new to this player.
+-- For a spark just touched: true, whether it is new to this player, and its number.
 function Sparks.check(feet)
 	for i, s in shown do
 		if Levels.touches(feet, s.pos) then
@@ -46,10 +46,15 @@ function Sparks.check(feet)
 			s.shell:Destroy()
 			shown[i] = nil
 			Sparks.taken[i] = true
-			return true, not s.old
+			return true, not s.old, i
 		end
 	end
 	return false
+end
+
+function Sparks.clear()
+	folder:ClearAllChildren()
+	table.clear(shown)
 end
 
 function Sparks.update(t)

@@ -53,10 +53,10 @@ function Hud.format(t)
 	return string.format("%d:%05.2f", t // 60, t % 60)
 end
 
-local gui, play, flowBox, flowScale, flowMove, flowScore, flowBar, splitText, countdown, banner, timer, speedFill, staminaFill, progress, hint, dot, fade, cover
-local hintToken, splitToken = 0, 0
+local gui, play, flowBox, flowScale, flowMove, flowScore, flowBar, splitText, countdown, banner, prompt, card, cardTitle, cardText, timer, speedFill, staminaFill, progress, hint, dot, fade, cover
+local hintToken, splitToken, cardToken = 0, 0, 0
 
-function Hud.start(onRace)
+function Hud.start(onRace, onUse)
 	gui = make("ScreenGui", { Name = "GaleShift", ResetOnSpawn = false, IgnoreGuiInset = true }, Players.LocalPlayer:WaitForChild("PlayerGui"))
 
 	-- In-run display
@@ -192,6 +192,42 @@ function Hud.start(onRace)
 	make("UIStroke", { Color = COPPER, Thickness = 1.5, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, banner)
 	banner.Activated:Connect(onRace)
 
+	-- What can be done here. Tapping it does the same as the key.
+	prompt = make("TextButton", {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.62),
+		Size = UDim2.fromOffset(360, 38),
+		BackgroundColor3 = PANEL,
+		BackgroundTransparency = 0.15,
+		Font = Enum.Font.GothamBold,
+		TextColor3 = TEXT,
+		TextSize = 16,
+		Text = "",
+		Visible = false,
+	}, play)
+	corner(prompt, 8)
+	make("UIStroke", { Color = CYAN, Thickness = 1.5, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, prompt)
+	prompt.Activated:Connect(onUse)
+
+	-- A trial's result, shown while the runner carries on.
+	card = make("Frame", {
+		Position = UDim2.new(0, 36, 0.28, 0),
+		Size = UDim2.fromOffset(300, 210),
+		BackgroundColor3 = INK,
+		BackgroundTransparency = 0.25,
+		BorderSizePixel = 0,
+		Visible = false,
+	}, play)
+	corner(card, 10)
+	cardTitle = label(card, "", 20, TEXT, { Position = UDim2.fromOffset(18, 12), Size = UDim2.new(1, -36, 0, 26) })
+	cardText = label(card, "", 15, DIM, {
+		Position = UDim2.fromOffset(18, 44),
+		Size = UDim2.new(1, -36, 1, -54),
+		TextYAlignment = Enum.TextYAlignment.Top,
+		TextWrapped = true,
+		LineHeight = 1.15,
+	})
+
 	fade = make("Frame", {
 		Size = UDim2.fromScale(1, 1),
 		BackgroundColor3 = INK,
@@ -222,6 +258,7 @@ function Hud.show(visible)
 	play.Visible = visible
 end
 
+-- No time means no clock on screen.
 function Hud.update(t, motor, flow)
 	local chained = flow.chain > 0
 	flowBox.Visible = chained or flow.score > 0
@@ -235,7 +272,7 @@ function Hud.update(t, motor, flow)
 	staminaFill.Size = UDim2.fromScale(motor.stamina, 1)
 	-- Pink while sprint is locked out after running dry.
 	staminaFill.BackgroundColor3 = if motor.exhausted then PINK else CYAN
-	timer.Text = Hud.format(t)
+	timer.Text = if t then Hud.format(t) else ""
 	local a = math.clamp(speed / 55, 0, 1)
 	speedFill.Size = UDim2.fromScale(a, 1)
 	speedFill.BackgroundColor3 = MINT:Lerp(COPPER, math.clamp((speed - 30) / 20, 0, 1))
@@ -265,6 +302,24 @@ end
 function Hud.banner(text)
 	banner.Visible = text ~= nil
 	banner.Text = text or ""
+end
+
+function Hud.prompt(text)
+	prompt.Visible = text ~= nil
+	prompt.Text = text or ""
+end
+
+function Hud.card(title, text, color)
+	cardToken += 1
+	local token = cardToken
+	card.Visible = title ~= nil
+	cardTitle.Text, cardText.Text = title or "", text or ""
+	cardTitle.TextColor3 = color or TEXT
+	task.delay(12, function()
+		if token == cardToken then
+			card.Visible = false
+		end
+	end)
 end
 
 function Hud.progress(text)

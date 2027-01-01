@@ -264,6 +264,8 @@ local function clearance(level, x, z)
 	return best, side
 end
 
+Skyline.landmark = landmark
+
 function Skyline.build(ctx, level, ground)
 	local rng = ctx.rng
 	local lo, hi = Vector3.one * math.huge, Vector3.one * -math.huge

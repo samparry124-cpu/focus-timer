@@ -263,6 +263,9 @@ local function cable(ctx, zip)
 	end)
 end
 
+-- The open city is put together from the same pieces.
+Course.puddle, Course.lamp, Course.wall, Course.rail, Course.duct, Course.slab, Course.fan, Course.cable = puddle, lamp, runWall, rail, duct, slab, fan, cable
+
 function Course.build(ctx, level)
 	local decks, props = 0, 0
 	for _, box in level.boxes do

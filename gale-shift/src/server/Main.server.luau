@@ -5,8 +5,10 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage.Shared
 local Flow = require(Shared.Flow)
+local City = require(Shared.City)
 local Levels = require(Shared.Levels)
 local Progress = require(Shared.Progress)
+local Runs = require(Shared.Runs)
 local Track = require(Shared.Track)
 local Board = require(script.Parent.Board)
 local Profiles = require(script.Parent.Profiles)
@@ -33,6 +35,7 @@ local getProfile = remote("RemoteFunction", "GetProfile")
 local getBoard = remote("RemoteFunction", "GetBoard")
 local getGhost = remote("RemoteFunction", "GetGhost")
 local wear = remote("RemoteFunction", "Wear")
+local found = remote("RemoteFunction", "Found")
 
 -- Somewhere for characters to appear before the client takes over. Each client
 -- builds the scenery itself.
@@ -105,14 +108,14 @@ local function view(player, profile)
 end
 
 startRun.OnServerEvent:Connect(function(player, id)
-	if type(id) == "number" and Levels[id] then
+	if type(id) == "number" and Runs.byId[id] then
 		Races.quit(player)
 		runs[player] = { level = id, startedAt = os.clock() }
 	end
 end)
 
 finishRun.OnServerInvoke = function(player, id, time, report)
-	local level = type(id) == "number" and Levels[id]
+	local level = type(id) == "number" and Runs.byId[id]
 	if not level or type(time) ~= "number" or time ~= time or type(report) ~= "table" then
 		return nil
 	end
@@ -161,12 +164,12 @@ getProfile.OnServerInvoke = function(player)
 end
 
 getBoard.OnServerInvoke = function(_, id)
-	return if type(id) == "number" and Levels[id] then Board.get(id) else nil
+	return if type(id) == "number" and Runs.byId[id] then Board.get(id) else nil
 end
 
 local topGhosts = {} -- [level] = { userId, time, text }
 getGhost.OnServerInvoke = function(player, id, who)
-	if type(id) ~= "number" or not Levels[id] then
+	if type(id) ~= "number" or not Runs.byId[id] then
 		return nil
 	end
 	if who ~= "top" then
@@ -182,6 +185,30 @@ getGhost.OnServerInvoke = function(player, id, who)
 		topGhosts[id] = held
 	end
 	return held.text
+end
+
+-- Sparks and hideouts in the open city are kept the moment they are touched, as long
+-- as the runner's character really is about there.
+found.OnServerInvoke = function(player, kind, i)
+	local list = if kind == "spark" then City.sparks elseif kind == "hideout" then City.hideouts else nil
+	local item = list and type(i) == "number" and list[i]
+	local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+	if not item or not root then
+		return nil
+	end
+	local pos = if kind == "spark" then item else item.pos
+	local profile = Profiles.get(player)
+	if not profile or (root.Position - pos).Magnitude > 60 then
+		return nil
+	end
+	local xp = Progress.found(profile, kind, i)
+	if xp then
+		Profiles.touch(player)
+		showStats(player, profile)
+	end
+	local result = view(player, profile)
+	result.xp = xp
+	return result
 end
 
 -- Outfits ---------------------------------------------------------------

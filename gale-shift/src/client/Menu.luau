@@ -1,22 +1,25 @@
--- The menu between runs: courses, today's jobs, outfits, fastest times, settings,
+-- The menu between runs: the city map, courses, today's jobs, outfits, fastest times, settings,
 -- and what the last run earned.
 local GuiService = game:GetService("GuiService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
 
+local City = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("City"))
 local Progress = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Progress"))
 local Hud = require(script.Parent:WaitForChild("Hud"))
 
 local Menu = {}
 local C, make, label, corner = Hud.Colors, Hud.make, Hud.label, Hud.corner
-local TABS = { "Courses", "Jobs", "Outfits", "Fastest", "Settings" }
-local PITCH = "A storm is coming in. Pick a shift and outrun it over the neon."
+local TABS = { "City", "Courses", "Jobs", "Outfits", "Fastest", "Settings" }
+local PITCH = "A storm is coming in. Take to the roofs, or pick a shift and outrun it over the neon."
 
 local menu, heading, detail, rankText, rankFill, streakText, tierButton
 local pages, tabs, cards, jobs, outfits, rows = {}, {}, {}, {}, {}, {}
 local levels, on, boardNote
 local board, boardTicket = 1, 0
+local all, order = {}, {} -- everything with a clock, by id and in menu order
+local trials, hideouts, here, boardName = {}, {}, nil, nil
 local resultLines, resultNext, resultUnlock, nextButton
 local last = 1
 
@@ -64,14 +67,102 @@ local function open(name)
 		page.Visible = key == name
 	end
 	for key, b in tabs do
+		if key == "roam" then
+			continue
+		end
 		b.BackgroundColor3 = if key == name then Color3.fromRGB(20, 96, 124) else C.panel
 	end
 	if name == "Fastest" then
 		Menu.loadBoard(board)
 	end
 	if UserInputService.GamepadEnabled and menu.Visible then
-		GuiService.SelectedObject = if name == "Result" then nextButton elseif name == "Courses" then cards[1].button else tabs[name]
+		GuiService.SelectedObject = if name == "Result" then nextButton elseif name == "City" then tabs.roam elseif name == "Courses" then cards[1].button else tabs[name]
 	end
+end
+
+-- The map is drawn from the same plots the runner stands on, north at the top.
+local function cityPage(page)
+	local SIZE = 264
+	local scale = SIZE / 800
+	local map = make("Frame", { Size = UDim2.fromOffset(SIZE, SIZE), BackgroundColor3 = C.ink, BackgroundTransparency = 0.2, BorderSizePixel = 0 }, page)
+	corner(map, 8)
+	local function place(pos)
+		return SIZE / 2 + (pos.X - City.origin.X) * scale, SIZE / 2 + (pos.Z - City.origin.Z) * scale
+	end
+	local tint = {
+		stacks = Color3.fromRGB(120, 84, 84),
+		exchange = Color3.fromRGB(62, 88, 140),
+		market = Color3.fromRGB(120, 60, 112),
+		yard = Color3.fromRGB(60, 104, 104),
+	}
+	for _, plot in City.plots do
+		local x, y = place(Vector3.new(plot.x, 0, plot.z))
+		-- Taller is lighter; a pale outline means there is a way inside.
+		local b = make("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromOffset(x, y),
+			Size = UDim2.fromOffset(plot.hx * 2 * scale, plot.hz * 2 * scale),
+			BackgroundColor3 = tint[plot.district]:Lerp(C.ink, 0.6 - math.clamp((plot.y + 12) / 160, 0, 0.6)),
+			BorderSizePixel = 0,
+		}, map)
+		if plot.theme then
+			make("UIStroke", { Color = C.text, Transparency = 0.45, Thickness = 1 }, b)
+		end
+	end
+	local function dot(pos, words, color, size)
+		local x, y = place(pos)
+		local d = make("TextButton", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromOffset(x, y),
+			Size = UDim2.fromOffset(size, size),
+			BackgroundColor3 = color,
+			Font = Enum.Font.GothamBold,
+			Text = words,
+			TextColor3 = C.ink,
+			TextSize = 12,
+			ZIndex = 3,
+		}, map)
+		corner(d, size // 2)
+		return d
+	end
+	for i, h in City.hideouts do
+		local d = dot(h.pos, "H", C.mint, 16)
+		d.Activated:Connect(function()
+			on.travel(h)
+		end)
+		local b = button(page, 284 + (i - 1) * 125, 236, 121, 30, h.name)
+		b.TextSize = 12
+		b.Activated:Connect(function()
+			on.travel(h)
+		end)
+		hideouts[i] = { dot = d, button = b, hideout = h }
+	end
+	for i, trial in City.trials do
+		local d = dot(trial.origin, tostring(i), C.cyan, 16)
+		d.Activated:Connect(function()
+			on.guide(trial)
+		end)
+		local y = 42 + (i - 1) * 24
+		local b = button(page, 284, y, 410, 21, "")
+		b.BackgroundTransparency = 0.3
+		b.Activated:Connect(function()
+			on.guide(trial)
+		end)
+		text(b, 10, 0, 220, 21, i .. "   " .. trial.name, 14, C.text)
+		local best = text(b, 230, 0, 170, 21, "", 13, C.dim, { TextXAlignment = Enum.TextXAlignment.Right })
+		local go = button(page, 700, y, 80, 21, "Run")
+		go.TextSize = 13
+		go.BackgroundColor3 = Color3.fromRGB(20, 96, 124)
+		go.Activated:Connect(function()
+			on.pick(trial.id)
+		end)
+		trials[i] = { dot = d, best = best, trial = trial }
+	end
+	here = dot(City.hideouts[1].pos, "", C.text, 9)
+	here.ZIndex = 4
+	tabs.roam = button(page, 284, 0, 200, 34, "Roam the city", Color3.fromRGB(122, 62, 24))
+	tabs.roam.Activated:Connect(on.roam)
+	text(page, 498, 0, 282, 34, "Pick a trial to be shown the way there, or Run to start it now.", 12, C.dim, { TextWrapped = true })
 end
 
 local function coursesPage(page)
@@ -154,11 +245,16 @@ local function outfitsPage(page)
 end
 
 local function boardPage(page)
-	for i, level in ipairs(levels) do
-		button(page, (i - 1) * 197, 0, 188, 30, level.name).Activated:Connect(function()
-			Menu.loadBoard(level.id)
-		end)
+	local function turn(by)
+		Menu.loadBoard(order[(table.find(order, board) + by - 1) % #order + 1])
 	end
+	button(page, 0, 0, 60, 30, "<").Activated:Connect(function()
+		turn(-1)
+	end)
+	boardName = text(page, 60, 0, 660, 30, "", 18, C.text, { TextXAlignment = Enum.TextXAlignment.Center })
+	button(page, 720, 0, 60, 30, ">").Activated:Connect(function()
+		turn(1)
+	end)
 	for i = 1, 10 do
 		local x, y = if i <= 5 then 2 else 400, 44 + ((i - 1) % 5) * 36
 		rows[i] = {
@@ -193,13 +289,16 @@ local function settingsPage(page)
 	cycle("Race invitations", { "on", "off" }, function(i)
 		on.invitations(i == 1)
 	end)
+	cycle("Guide line in the city", { "on", "off" }, function(i)
+		on.line(i == 1)
+	end)
 	local speeds = { 1, 1.5, 2, 0.5, 0.75 }
 	cycle("Look speed", { "normal", "fast", "fastest", "slowest", "slow" }, function(i)
 		on.sensitivity(speeds[i])
 	end)
-	text(page, 2, 176, 776, 20, "WASD move    SHIFT sprint    SPACE jump, climb    CTRL or C slide, roll    Q turn round", 15, C.text)
-	text(page, 2, 200, 776, 20, "R last checkpoint and reset timer    T restart course    J join a race    M menu", 15, C.dim)
-	text(page, 2, 224, 776, 20, "Gamepad: L2 sprint, A jump, B slide, X turn, Y checkpoint, D-pad menu, restart, race", 15, C.dim)
+	text(page, 2, 208, 776, 18, "WASD move    SHIFT sprint    SPACE jump, climb    CTRL or C slide, roll    Q turn round", 15, C.text)
+	text(page, 2, 228, 776, 18, "R last checkpoint and reset timer    T restart    E start a trial    J join a race    M menu", 15, C.dim)
+	text(page, 2, 248, 776, 18, "Gamepad: L2 sprint, A jump, B slide, X turn, Y checkpoint, R1 trial, D-pad menu, restart, race", 15, C.dim)
 end
 
 local function resultPage(page)
@@ -218,8 +317,13 @@ local function resultPage(page)
 	end)
 end
 
-function Menu.start(allLevels, callbacks)
-	levels, on = allLevels, callbacks
+function Menu.start(runs, callbacks)
+	levels, on, all = runs.courses, callbacks, runs.byId
+	for _, list in { runs.courses, runs.trials } do
+		for _, level in ipairs(list) do
+			table.insert(order, level.id)
+		end
+	end
 	local gui = Players.LocalPlayer:WaitForChild("PlayerGui"):WaitForChild("GaleShift")
 	-- Modal frees the mouse while the menu is open.
 	menu = make("TextButton", {
@@ -250,12 +354,12 @@ function Menu.start(allLevels, callbacks)
 	rankText = text(box, 560, 8, 220, 20, "Rank 1", 16, C.text, { TextXAlignment = Enum.TextXAlignment.Right })
 	rankFill = bar(box, 600, 34, 180, C.cyan)
 	for i, name in TABS do
-		tabs[name] = button(box, (i - 1) * 157, 94, 149, 32, name)
+		tabs[name] = button(box, (i - 1) * 131, 94, 125, 32, name)
 		tabs[name].Activated:Connect(function()
 			open(name)
 		end)
 	end
-	for name, build in { Courses = coursesPage, Jobs = jobsPage, Outfits = outfitsPage, Fastest = boardPage, Settings = settingsPage, Result = resultPage } do
+	for name, build in { City = cityPage, Courses = coursesPage, Jobs = jobsPage, Outfits = outfitsPage, Fastest = boardPage, Settings = settingsPage, Result = resultPage } do
 		pages[name] = make("Frame", {
 			Position = UDim2.fromOffset(0, 142),
 			Size = UDim2.fromOffset(780, 268),
@@ -294,6 +398,20 @@ function Menu.profile(view)
 		card.flow.Text = "Best flow  " .. (p.flow[tostring(id)] or 0)
 		card.sparks.Text = string.format("Sparks  %d / %d", count(p.sparks[tostring(id)]), #level.sparks)
 	end
+	for _, row in trials do
+		local t = p.bests[tostring(row.trial.id)]
+		local medal = t and Progress.medal(row.trial, t)
+		local aim = if not medal then "bronze" elseif medal == "bronze" then "silver" elseif medal == "silver" then "gold" else nil
+		row.best.Text = (if t then Hud.format(t) .. "   " else "") .. (if aim then aim .. " " .. Hud.format(row.trial.medals[aim]) else "gold")
+		row.best.TextColor3 = if medal then C.medal[medal] else C.dim
+		row.dot.BackgroundColor3 = if medal then C.medal[medal] else C.cyan
+	end
+	for _, h in hideouts do
+		local known = p.hideouts[tostring(h.hideout.id)]
+		h.button.Text = if known then h.hideout.name else "not found yet"
+		h.button.BackgroundTransparency = if known then 0 else 0.5
+		h.dot.BackgroundTransparency = if known then 0 else 0.6
+	end
 	for i, job in Progress.jobsFor(view.day) do
 		local have = p.jobs.have[job.id] or 0
 		jobs[i].text.Text = string.format(job.text, job.goal)
@@ -315,6 +433,7 @@ function Menu.profile(view)
 			then "Wearing"
 			elseif unlocked then "Wear"
 			elseif o.outfit.sparks then "Find " .. o.outfit.sparks .. " sparks"
+			elseif o.outfit.trials then "All " .. o.outfit.trials .. " city trials"
 			elseif o.outfit.streak then o.outfit.streak .. " days in a row"
 			else "Rank " .. o.outfit.rank
 	end
@@ -324,7 +443,8 @@ function Menu.loadBoard(id)
 	board = id
 	boardTicket += 1
 	local mine = boardTicket
-	boardNote.Text = levels[id].name .. ": loading"
+	boardName.Text = all[id].name
+	boardNote.Text = "Loading"
 	task.spawn(function()
 		local result = on.board(id)
 		if mine ~= boardTicket then
@@ -336,14 +456,10 @@ function Menu.loadBoard(id)
 			row.time.Text = if entry then Hud.format(entry.time) else ""
 			row.name.TextColor3 = if entry and entry.userId == Players.LocalPlayer.UserId then C.mint else C.text
 		end
-		boardNote.Text = levels[id].name
-			.. ": "
-			.. (
-				if not result then "could not be loaded."
-				elseif #result.rows == 0 then "no times yet. Yours could be first."
-				elseif result.global then "fastest times from every server."
-				else "fastest times in this server."
-			)
+		boardNote.Text = if not result then "These times could not be loaded."
+			elseif #result.rows == 0 then "No times yet. Yours could be first."
+			elseif result.global then "Fastest times from every server."
+			else "Fastest times in this server."
 	end)
 end
 
@@ -352,7 +468,15 @@ function Menu.show(title, words, color)
 	detail.Text = words or PITCH
 	detail.TextColor3 = color or C.dim
 	menu.Visible = true
-	open("Courses")
+	open("City")
+end
+
+-- Where the runner is on the map, or nil when not in the city.
+function Menu.here(pos)
+	here.Visible = pos ~= nil
+	if pos then
+		here.Position = UDim2.fromOffset(132 + (pos.X - City.origin.X) * 0.33, 132 + (pos.Z - City.origin.Z) * 0.33)
+	end
 end
 
 -- Straight after a finish; Menu.earned fills it in when the server answers.

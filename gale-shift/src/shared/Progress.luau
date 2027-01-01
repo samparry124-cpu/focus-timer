@@ -6,7 +6,7 @@ local Progress = {}
 local DAY = 86400
 
 -- Every run pays something, so there is always progress to see.
-Progress.Pay = { finish = 50, best = 30, spark = 40, job = 80, allJobs = 100, race = 40, racePerRival = 15, friend = 15 }
+Progress.Pay = { hideout = 60, finish = 50, best = 30, spark = 40, job = 80, allJobs = 100, race = 40, racePerRival = 15, friend = 15 }
 Progress.MedalPay = { gold = 60, silver = 40, bronze = 20 }
 
 local function rgb(r, g, b)
@@ -26,6 +26,7 @@ Progress.Outfits = {
 	{ id = "nightglass", name = "Nightglass", rank = 20, jacket = rgb(10, 10, 16), accent = rgb(200, 255, 250) },
 	{ id = "tinmoth", name = "Tin Moth", sparks = 15, jacket = rgb(112, 116, 128), accent = rgb(190, 120, 255) },
 	{ id = "stormchaser", name = "Stormchaser", streak = 7, jacket = rgb(44, 52, 88), accent = rgb(255, 255, 255) },
+	{ id = "cartographer", name = "Cartographer", trials = 8, jacket = rgb(30, 60, 62), accent = rgb(255, 232, 150) },
 }
 
 Progress.Jobs = {
@@ -37,12 +38,13 @@ Progress.Jobs = {
 	{ id = "roll", text = "Roll out of %d long drops", goal = 3 },
 	{ id = "zip", text = "Ride %d cables", goal = 4 },
 	{ id = "medals", text = "Earn %d medals", goal = 2 },
+	{ id = "trials", text = "Finish %d time trials in the city", goal = 3 },
 	{ id = "flow", text = "Score %d flow in one run", goal = 900, single = true },
 	{ id = "chain", text = "Chain %d different moves", goal = 8, single = true },
 }
 
 function Progress.new()
-	return { xp = 0, runs = 0, bests = {}, flow = {}, sparks = {}, outfit = "signal", stormchaser = false, streak = { day = 0, count = 0 }, jobs = { day = 0, have = {}, paid = {} } }
+	return { xp = 0, runs = 0, bests = {}, flow = {}, sparks = {}, hideouts = { ["1"] = true }, outfit = "signal", stormchaser = false, streak = { day = 0, count = 0 }, jobs = { day = 0, have = {}, paid = {} } }
 end
 
 -- Saved data may be old or damaged; keep what fits and fill in the rest.
@@ -95,6 +97,31 @@ function Progress.sparkCount(profile)
 	return n
 end
 
+-- The city's time trials have ids from 11 to 18.
+function Progress.trialCount(profile)
+	local n = 0
+	for id = 11, 18 do
+		n += if profile.bests[tostring(id)] then 1 else 0
+	end
+	return n
+end
+
+-- Something found in the open city: a spark or a hideout, by number. Kept at once.
+-- Returns the XP it paid, or nil if it was already known.
+function Progress.found(profile, kind, i)
+	local set, key = profile.hideouts, tostring(i)
+	if kind == "spark" then
+		profile.sparks["10"] = profile.sparks["10"] or {}
+		set = profile.sparks["10"]
+	end
+	if set[key] then
+		return nil
+	end
+	set[key] = true
+	profile.xp += Progress.Pay[kind]
+	return Progress.Pay[kind]
+end
+
 -- Three jobs, the same for everyone on a given day.
 function Progress.jobsFor(day)
 	local pool, picked, seed = table.clone(Progress.Jobs), {}, day * 7919 + 17
@@ -108,6 +135,8 @@ end
 function Progress.unlocked(profile, outfit)
 	if outfit.sparks then
 		return Progress.sparkCount(profile) >= outfit.sparks
+	elseif outfit.trials then
+		return Progress.trialCount(profile) >= outfit.trials
 	elseif outfit.streak then
 		return profile.streak.count >= outfit.streak or profile.stormchaser == true
 	end
@@ -189,7 +218,7 @@ function Progress.finish(profile, level, report, day)
 	end
 
 	local have, paid, done = profile.jobs.have, profile.jobs.paid, 0
-	local amounts = { runs = 1, medals = if medal then 1 else 0, flow = report.flow, chain = report.chain }
+	local amounts = { runs = 1, trials = if level.city then 1 else 0, medals = if medal then 1 else 0, flow = report.flow, chain = report.chain }
 	for _, job in Progress.jobsFor(day) do
 		local amount = amounts[job.id] or report.counts[job.id] or 0
 		have[job.id] = math.min(if job.single then math.max(have[job.id] or 0, amount) else (have[job.id] or 0) + amount, job.goal)

@@ -52,6 +52,7 @@ local EVENTS = {
 	vault = { "swoosh", 1.3 },
 	mantle = { "swoosh", 1 },
 	zip = { "ping", 0.8 },
+	pipe = { "ping", 0.55 },
 	updraft = { "swoosh", 0.55 },
 	dead = { "land", 0.45 },
 	exhausted = { "ping", 0.5 },

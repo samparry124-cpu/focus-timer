@@ -144,7 +144,7 @@ function Roam.trace(links)
 				else
 					for k = 1, 3 do
 						local s = k / 4
-						table.insert(points, a:Lerp(b, s) + UP * (if l.kind == "cable" then 4 * (1 - s) else 20 * s * (1 - s)))
+						table.insert(points, a:Lerp(b, s) + UP * (if l.kind == "line" then 4 * (1 - s) else 20 * s * (1 - s)))
 					end
 				end
 				table.insert(points, b)

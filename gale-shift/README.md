@@ -1,8 +1,8 @@
 # Gale Shift
 
 A first-person free-running game for Roblox. A storm is rolling in over a neon megacity,
-and you cross the rooftops against the clock: wall-runs, vaults, slides, cables and columns
-of rising air. Roam an open city of a hundred buildings, or run three set courses.
+and you cross the rooftops against the clock: wall-runs, vaults, slides, washing lines, drainpipes
+and columns of rising air. Roam an open city of a hundred buildings, or run three set courses.
 
 It is an original game, with its own setting, look and courses.
 
@@ -41,6 +41,12 @@ Phones and tablets get on-screen buttons, where sprint is a toggle. Low rails ar
 - **Time trials:** eight in the city. Run to a marker, press E and touch each gate in order; the way
   between them is up to you. You carry on from the finish with no menu in the way. In a trial, R
   and T both take you back to the start with the timer at zero.
+- **Washing lines:** empty ones are strung between the buildings. Jump for one to ride it, either way:
+  fast downhill, and the clip winds you back up. Jump again to let go.
+- **Skyscrapers:** 23 of them, and you can climb the outside. Jump between the window units (PTACs) and the
+  cleaners' platforms, which have no cleaners on them, then take the pipe to the roof.
+- **Pipes:** run or jump into one to hold on. Forward climbs, back climbs down, Jump pulls up faster, Slide
+  drops. Look sideways or away and press Jump to leap off.
 - **Guide line:** dashes of orange light show one way to where you are headed. It can be turned off.
 - **Hideouts:** four. Find one on foot and you can travel back to it from the map.
 - **Flow:** link different moves without stopping to build a multiplier, up to x4.
@@ -64,9 +70,11 @@ runs slowly, until you pick one.
   furnishes them, hideouts and trials are tables near the top and bottom; the links between roofs
   are worked out from the heights.
 - `src/client/Roam.luau`: markers and the guide line.
+- `src/client/Graphics/Sky.luau`: how bright the night is. `Ambient`, `OutdoorAmbient` and
+  `ExposureCompensation` at the top do most of it.
 - `src/client/Graphics/`: everything you see. `Kit` has the colours, `Course` dresses the route,
-  `Skyline` and `Signs` build what surrounds it, `Town` and `Furniture` build the open city around the
-  runner as they move, and `Sky`, `Rain` and `Traffic` bring it to life.
+  `Skyline` and `Signs` build what surrounds it, `Town`, `Furniture` and `Climb` build the open city around
+  the runner as they move, `Heli` flies the police helicopters and their searchlights, and `Sky`, `Rain` and `Traffic` bring it to life.
 - `src/shared/Flow.luau` and `src/shared/Progress.luau`: what moves score, and XP, jobs and outfits.
 - `src/server/`: saving, checking finished runs, the board and races.
 - `src/client/`: camera, hands, sound, controls and menus.
@@ -76,7 +84,7 @@ Build with [Rojo](https://rojo.space), and test with [Lune](https://github.com/l
 ```
 rojo build default.project.json -o GaleShift.rbxlx
 lune run tests/run.luau
-lune run tests/city.luau
+lune run tests/city.luau            # or in parts side by side: links 1/3, links 2/3, links 3/3, trials
 lune run tests/play.luau
 ```
 

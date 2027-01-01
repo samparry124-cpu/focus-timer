@@ -1,5 +1,7 @@
 -- Dresses the collision boxes of a course. Anything solid here fills its box,
 -- and nothing decorative sticks up where the runner could hit it.
+local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Shared")
+local Motor = require(Shared:WaitForChild("Motor"))
 local Kit = require(script.Parent.Kit)
 local Skyline = require(script.Parent.Skyline)
 
@@ -7,7 +9,9 @@ local Course = {}
 
 local M = Enum.Material
 local C = Kit.Colors
-local ROOF = { Color3.fromRGB(62, 66, 86), M.Concrete }
+-- Floors are pale and walls dark, so an edge can be read at a run.
+local ROOF = { Color3.fromRGB(150, 154, 170), M.Concrete }
+local PALE = Color3.fromRGB(196, 202, 214)
 
 local function chevron(parent, cf, size, color, transparency)
 	-- Lies flat on `cf` as two bars meeting at a tip that points along -Z.
@@ -47,6 +51,31 @@ local function lamp(ctx, top, x, z, side, color)
 	Kit.shaft(head, Vector3.zero, Vector3.new(0, -9.5, 0), 1, 9, color, 0.82)
 end
 
+-- A floodlight on a mast outside the edge, aimed in across the roof.
+local function flood(ctx, top, x, z, color)
+	local head = (top * CFrame.new(x, 15, z)).Position
+	local aim = (top * CFrame.new(x * -0.15, 0, z * -0.15)).Position
+	Kit.part(ctx.base, "Mast", top * CFrame.new(x, 4, z), Vector3.new(0.6, 22, 0.6), C.metal, M.Metal)
+	local look = CFrame.lookAt(head, aim)
+	Kit.part(ctx.base, "Bar", look, Vector3.new(5.4, 0.4, 0.4), C.metal, M.Metal)
+	for i = -1, 1 do
+		Kit.part(ctx.base, "Case", look * CFrame.new(i * 1.8, 0, -0.5), Vector3.new(1.6, 1.5, 0.8), C.dark, M.Metal)
+		local lens = Kit.glow(ctx.base, "Flood", look * CFrame.new(i * 1.8, 0, -0.95), Vector3.new(1.3, 1.2, 0.14), color)
+		if i == 0 then
+			Kit.light(lens, "SpotLight", color, 60, 7, { Face = Enum.NormalId.Front, Angle = 118 })
+			Kit.shaft(lens, Vector3.zero, Vector3.new(0, 0, -34), 4, 24, color, 0.8)
+		end
+	end
+end
+
+-- A painted line round the edge of a floor, just in from the drop.
+local function border(parent, top, w, d)
+	for _, s in { -1, 1 } do
+		Kit.part(parent, "Border", top * CFrame.new(0, 0.02, s * (d / 2 - 1.9)), Vector3.new(w - 3, 0.06, 0.8), C.paint)
+		Kit.part(parent, "Border", top * CFrame.new(s * (w / 2 - 1.9), 0.02, 0), Vector3.new(0.8, 0.06, d - 4.6), C.paint)
+	end
+end
+
 local function roofDeck(ctx, box, index)
 	local rng, s = ctx.rng, box.size
 	local top = box.cf * CFrame.new(0, s.Y / 2, 0)
@@ -78,6 +107,8 @@ local function roofDeck(ctx, box, index)
 		Kit.tube(ctx.detail, "Pipe", top * CFrame.new(side * (s.X / 2 + 0.6), -3.6, 0) * CFrame.Angles(0, math.pi / 2, 0), 0.3, s.Z * 0.7, C.guideDark, M.Metal)
 	end
 
+	border(ctx.base, top, s.X, s.Z)
+
 	-- Roof panels: thin seams, drains and standing water.
 	for z = -s.Z / 2 + 8, s.Z / 2 - 8, 8 do
 		Kit.part(ctx.detail, "Seam", top * CFrame.new(0, 0.005, z), Vector3.new(s.X, 0.03, 0.12), C.dark)
@@ -102,14 +133,14 @@ local function roofDeck(ctx, box, index)
 	number.Size = UDim2.fromScale(1, 1)
 	number.Font = Enum.Font.GothamBlack
 	number.TextScaled = true
-	number.TextTransparency = 0.55
-	number.TextColor3 = C.white
+	number.TextTransparency = 0.35
+	number.TextColor3 = C.metal
 	number.Text = string.format("%02d", index)
 	number.Parent = gui
 	gui.Parent = pad
 
 	local tint = if index % 2 == 0 then Color3.fromRGB(150, 206, 255) else Color3.fromRGB(255, 176, 214)
-	lamp(ctx, top, s.X / 2, s.Z * 0.28, 1, tint)
+	flood(ctx, top, s.X / 2 + 0.6, s.Z * 0.28, tint:Lerp(C.white, 0.6))
 	lamp(ctx, top, -s.X / 2, -s.Z * 0.28, -1, tint)
 end
 
@@ -235,36 +266,43 @@ local function fan(ctx, box)
 	table.insert(ctx.drafts, box)
 end
 
-local function cable(ctx, zip)
-	local mid, len = (zip.a + zip.b) / 2, (zip.b - zip.a).Magnitude
-	Kit.glow(ctx.base, "Cable", CFrame.lookAt(mid, zip.b), Vector3.new(0.22, 0.22, len), C.guide)
-	local dir = (zip.b - zip.a).Unit
-	for _, e in { zip.a, zip.b } do
-		local gate = CFrame.lookAt(e, e + Vector3.new(dir.X, 0, dir.Z))
-		-- Frame well outside the line the runner hangs on.
-		Kit.part(ctx.base, "GateTop", gate * CFrame.new(0, 1.2, 0), Vector3.new(13, 0.8, 0.8), C.metal, M.Metal)
-		for _, s in { -1, 1 } do
-			Kit.part(ctx.base, "GateLeg", gate * CFrame.new(s * 6.5, -8, 0), Vector3.new(0.8, 19, 0.8), C.metal, M.Metal)
-			Kit.glow(ctx.detail, "GateLight", gate * CFrame.new(s * 6.5, 0, 0.45), Vector3.new(0.3, 2.4, 0.1), C.guide)
-		end
-		Kit.tube(ctx.base, "Pulley", gate * CFrame.new(0, 0.5, 0), 0.7, 0.4, C.guide, M.Neon)
+-- An empty washing line: a loop of cord over a wheel on a post at each end, with a few
+-- pegs left on it. The lower cord is the one the clip runs along.
+local CORD, PEGS = Color3.fromRGB(226, 214, 190), { Color3.fromRGB(206, 164, 108), Color3.fromRGB(96, 168, 196), Color3.fromRGB(206, 96, 112) }
+local function washingLine(ctx, zip)
+	local len = (zip.b - zip.a).Magnitude
+	local n = math.clamp(math.ceil(len / 16), 4, 10)
+	local last = zip.a
+	for i = 1, n do
+		local p = Motor.onLine(zip, i / n)
+		local cf = CFrame.lookAt((last + p) / 2, p)
+		local long = (p - last).Magnitude + 0.1
+		Kit.glow(ctx.base, "Cord", cf, Vector3.new(0.2, 0.2, long), C.guide)
+		Kit.part(ctx.detail, "Return", cf * CFrame.new(0, 1.1, 0), Vector3.new(0.12, 0.12, long), CORD, M.Fabric)
+		last = p
 	end
-	-- Pulses of light run down the cable.
-	local pulses = {}
-	for i = 1, 5 do
-		pulses[i] = Kit.glow(ctx.detail, "Pulse", CFrame.new(zip.a), Vector3.new(0.45, 0.45, 3), C.white)
+	for s = 7, len - 7, 9 do
+		local k = (s + Kit.between(ctx.rng, -3, 3)) / len
+		local p = Motor.onLine(zip, k)
+		Kit.part(ctx.detail, "Peg", CFrame.new(p - Vector3.new(0, 0.25, 0)), Vector3.new(0.22, 0.8, 0.22), Kit.pick(ctx.rng, PEGS), M.Wood)
 	end
-	ctx.animate(function(t)
-		for i, p in pulses do
-			local a = (t * 0.35 + i / #pulses) % 1
-			local at = zip.a:Lerp(zip.b, a)
-			p.CFrame = CFrame.lookAt(at, at + dir)
-		end
-	end)
+	for i, e in { zip.a, zip.b } do
+		local out = (if i == 1 then zip.b - zip.a else zip.a - zip.b) * Vector3.new(1, 0, 1)
+		local at = CFrame.lookAt(e, e + out)
+		-- The post stands to one side, clear of whoever is hanging from the line.
+		local x = if i == 1 then 2.8 else -2.8
+		Kit.column(ctx.base, "Post", at * CFrame.new(x, -3.4, 0), 0.3, 11.2, PALE, M.Metal)
+		Kit.part(ctx.base, "Foot", at * CFrame.new(x, -8.8, 0), Vector3.new(1.8, 0.4, 1.8), C.metal, M.Metal)
+		Kit.part(ctx.base, "Arm", at * CFrame.new(x / 2, 1.9, 0), Vector3.new(3.4, 0.35, 0.35), PALE, M.Metal)
+		Kit.part(ctx.detail, "Brace", at * CFrame.new(x * 0.78, 1, 0) * CFrame.Angles(0, 0, math.sign(x) * 0.8), Vector3.new(2, 0.2, 0.2), PALE, M.Metal)
+		Kit.part(ctx.base, "Hanger", at * CFrame.new(0, 1.2, 0), Vector3.new(0.2, 1.6, 0.3), C.metal, M.Metal)
+		Kit.tube(ctx.base, "Wheel", at * CFrame.new(0, 0.55, 0), 0.62, 0.3, C.guide, M.Neon)
+		Kit.tube(ctx.base, "Hub", at * CFrame.new(0, 0.55, 0), 0.34, 0.36, C.dark, M.Metal)
+	end
 end
 
 -- The open city is put together from the same pieces.
-Course.puddle, Course.lamp, Course.wall, Course.rail, Course.duct, Course.slab, Course.fan, Course.cable = puddle, lamp, runWall, rail, duct, slab, fan, cable
+Course.puddle, Course.lamp, Course.wall, Course.rail, Course.duct, Course.slab, Course.fan, Course.line, Course.flood, Course.border = puddle, lamp, runWall, rail, duct, slab, fan, washingLine, flood, border
 
 function Course.build(ctx, level)
 	local decks, props = 0, 0
@@ -290,7 +328,7 @@ function Course.build(ctx, level)
 		end
 	end
 	for _, zip in level.zips do
-		cable(ctx, zip)
+		washingLine(ctx, zip)
 	end
 end
 

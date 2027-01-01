@@ -8,7 +8,8 @@ Flow.Moves = {
 	roll = { 50, "Clean roll" },
 	wallrun = { 40, "Wall run" },
 	vault = { 30, "Vault" },
-	zip = { 30, "Cable ride" },
+	zip = { 30, "Line ride" },
+	pipe = { 25, "Pipe climb" },
 	slide = { 20, "Slide" },
 	mantle = { 20, "Ledge grab" },
 	updraft = { 20, "Updraft" },
@@ -50,9 +51,9 @@ function Flow:event(name)
 	return points, move[2], fresh
 end
 
--- Long wall-runs and cable rides hold the chain open.
+-- Long wall-runs, climbs and line rides hold the chain open.
 function Flow:update(dt, state)
-	if self.chain > 0 and state ~= "WallRun" and state ~= "Zip" then
+	if self.chain > 0 and state ~= "WallRun" and state ~= "Zip" and state ~= "Pipe" then
 		self.left -= dt
 		if self.left <= 0 then
 			self.chain, self.left, self.last = 0, 0, nil

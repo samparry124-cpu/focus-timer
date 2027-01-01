@@ -1,5 +1,5 @@
 -- The runner's arms in front of the camera: a robot's plated forearms,
--- jointed fingers, a wrist strip that shows stamina, and the anchor clip for cables.
+-- jointed fingers, a wrist strip that shows stamina, and the anchor clip for washing lines.
 local Hands = {}
 Hands.__index = Hands
 
@@ -81,10 +81,10 @@ local function buildArm(model, side)
 	return arm
 end
 
--- The anchor clip: a hook for the cable and a grip bar, joined by a line that runs
+-- The anchor clip: a hook for the line and a grip bar, joined by a line that runs
 -- over the shoulder. A second line goes back to the socket it is kept in.
-local HANG = 6 -- the cable's height above the feet; zipHang in Motor
-local REACH, THROW = 0.14, 0.32 -- seconds: hand behind the back, then up to the cable
+local HANG = 6 -- the line's height above the feet; zipHang in Motor
+local REACH, THROW = 0.14, 0.32 -- seconds: hand behind the back, then up to the line
 local GRIP = CFrame.new(0.72, -1.12, -1.6)
 local SHOULDER, SOCKET = Vector3.new(1.6, 0.2, -0.35), Vector3.new(0.5, -1.9, 0.7)
 
@@ -162,6 +162,10 @@ local function pose(motor, side, stride)
 	elseif state == "Climb" then
 		local reach = math.sin(t * 14 + (if side > 0 then math.pi else 0))
 		return CFrame.new(side * 0.6, 0.05 + 0.45 * reach, -1.35) * CFrame.Angles(1.2, 0, 0), 0.25
+	elseif state == "Pipe" then
+		-- Hand over hand, in time with the climb, one either side of the pipe.
+		local reach = math.sin(motor.pos.Y * 0.95 + (if side > 0 then math.pi else 0))
+		return CFrame.new(side * 0.56, 0.05 + 0.5 * reach, -1.3) * CFrame.Angles(1.15, side * 0.15, side * 0.9), 0.8
 	elseif state == "Mantle" then
 		local a = math.clamp(t / motor.mantle.time, 0, 1)
 		return CFrame.new(side * 0.65, 0.15 - 1.4 * a, -1.4) * CFrame.Angles(0.4 - 0.5 * a, side * 0.2, 0), 0.3
@@ -213,7 +217,7 @@ function Hands:anchor(camera, motor, feet)
 	local hand = camera * self.arms[2].offset * CFrame.new(-0.2, -0.05, -0.42)
 	local bar = if t < THROW then hand else camera * GRIP
 	clip.bar.CFrame = bar
-	-- The hook flies up with the hand, then rides the cable itself.
+	-- The hook flies up with the hand, then rides the line itself.
 	local cable = feet + Vector3.new(0, HANG, 0)
 	local hook = if t < THROW then hand.Position:Lerp(cable, math.clamp((t - REACH) / (THROW - REACH), 0, 1)) else cable
 	local along = CFrame.lookAt(hook, hook + motor.vel)

@@ -47,7 +47,7 @@ local function builder(origin)
 	end
 
 	function L.zip(f0, x0, y0, f1, x1, y1)
-		table.insert(L.zips, { a = at(f0, x0, y0), b = at(f1, x1, y1) })
+		table.insert(L.zips, { a = at(f0, x0, y0), b = at(f1, x1, y1), sag = 2.5 })
 	end
 
 	-- face: direction a runner looks after respawning here, as (forward, right)
@@ -161,7 +161,7 @@ local function firstLight()
 	L.spark(262, 4.5, 21)
 
 	L.deck(285, 330, -18, 18, 6)
-	L.checkpoint(298, 0, 6, "JUMP for the cable to ride it.")
+	L.checkpoint(298, 0, 6, "JUMP for the washing line to ride it. They work both ways.")
 	L.go(328, 0, "jump")
 	L.zip(330, 0, 15, 430, 0, -4)
 	L.spark(385, 0, 1)
@@ -267,7 +267,7 @@ local function stormbreak()
 	L.deck(304, 350, -12, 12, 0)
 	L.go(330, 0, "roll", 0.1)
 	L.spark(308, -10, 3)
-	L.checkpoint(326, 0, 0, "Climb, then catch the cable.")
+	L.checkpoint(326, 0, 0, "Climb, then catch the line.")
 	L.go(344, 0, "jump")
 	L.deck(350, 380, -18, 18, 13)
 	L.go(362, 0, nil, nil, "Ground")

@@ -31,10 +31,10 @@ local BASE_FOV, FAST_FOV = 82, 100
 
 local motors = {}
 for _, level in ipairs(Levels) do
-	motors[level.id] = Motor.new(level.boxes, level.zips, level.killY)
+	motors[level.id] = Motor.new(level.boxes, level.zips, level.killY, level.pipes)
 end
 -- The city and its trials are one place.
-motors[City.id] = Motor.new(City.boxes, City.zips, City.killY)
+motors[City.id] = Motor.new(City.boxes, City.zips, City.killY, City.pipes)
 for _, trial in City.trials do
 	motors[trial.id] = motors[City.id]
 end
@@ -437,8 +437,17 @@ local function checkCourse()
 	end
 end
 
+local told = {} -- how a pipe or a line works, the first time each is used
+local TELL = {
+	pipe = "Forward climbs, JUMP pulls up faster, SLIDE drops. Look sideways or away and JUMP to leap off.",
+	zip = "Washing lines run both ways. JUMP lets go.",
+}
 local function onEvent(name)
 	Audio.event(name)
+	if TELL[name] and not told[name] then
+		told[name] = true
+		Hud.hint(TELL[name])
+	end
 	local points, move = flow:event(name)
 	if points then
 		Hud.move(points, move)

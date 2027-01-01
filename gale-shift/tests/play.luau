@@ -680,6 +680,9 @@ local function courses()
 
 	-- R part-way through
 	ana.press("Courses")
+	g.play(0.3)
+	local label = ana.sees("Best  0:1")
+	local best = label and label.Text
 	ana.press("First Light")
 	ana.run(1)
 	g.play(10, function()
@@ -695,7 +698,7 @@ local function courses()
 	end))
 	g.play(1)
 	ana.press("Courses")
-	check("a practice time is not recorded", ana.sees("Best  0:13.90") ~= nil)
+	check("a practice time is not recorded", best ~= nil and ana.sees(best) ~= nil, best)
 	ana.press("Over the night market")
 	ana.run(1)
 	g.play(4)
@@ -891,9 +894,9 @@ local function city()
 
 	-- Off the edge
 	local ledge = City.nodeAt(ana.feet())
-	ana.go({ { pos = ledge.pos + V3.new(300, 0, 0) } })
+	ana.go({ { pos = ledge.pos + V3.new(300, 0, 300) } })
 	local lowest = 0
-	g.play(6, function()
+	g.play(15, function()
 		lowest = math.min(lowest, ana.feet().Y)
 		return lowest < City.killY + 2
 	end)

@@ -27,6 +27,22 @@ function Bot:input(m, note)
 	if not wp then
 		return nil
 	end
+	-- A wall-run can carry the runner past a foothold to one further up.
+	if wp.step and m.state == "Ground" then
+		for j = self.i + 1, math.min(self.i + 3, #self.route) do
+			local later = self.route[j]
+			if later.step and math.abs(later.pos.Y - m.pos.Y) < 1 and flat(later.pos - m.pos).Magnitude < 7 then
+				self.i, wp = j, later
+			end
+		end
+		-- Fell short of it: jump again from here.
+		local off = flat(wp.pos - m.pos).Magnitude
+		if wp.pos.Y - m.pos.Y > 4 and off < 9 and off > 5 and self.hold <= 0 then
+			self.look = flat(wp.pos - m.pos).Unit
+			self.hold, self.holdKey = 0.4, "jump"
+			return { jumpPressed = true, crouchPressed = false, turnPressed = false, look = self.look, move = self.look, sprint = false, jump = true }
+		end
+	end
 	local input = { jumpPressed = false, crouchPressed = false, turnPressed = false }
 	local function press(key, hold)
 		input[key .. "Pressed"], self.hold, self.holdKey = true, hold, key

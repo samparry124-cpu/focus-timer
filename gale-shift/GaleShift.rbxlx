@@ -34,19 +34,20 @@ local STOREY = 15 -- ceiling height inside
 local ROOF = STOREY + 2
 
 -- Height of each roof (or floor), north at the top. Neighbours differ by 12 or less
--- (jump, climb or drop) or by 16 or more (rising air one way, a cable the other).
+-- (jump, climb or drop) or by 16 or more (up the outside one way, a line the other).
 local HEIGHTS = {
-	{ 24, 32, 24, 16, 24, 40, 52, 60, 48, 40 },
-	{ 16, 24, 36, 28, 20, 40, 60, 78, 60, 44 },
-	{ 12, 20, 28, 20, 14, 36, 56, 84, 72, 48 },
-	{ 8, 14, 20, 14, 10, 32, 44, 60, 52, 40 },
-	{ 4, 8, 12, 8, 6, 20, 30, 40, 34, 28 },
-	{ 0, 4, 0, -4, 0, 6, 12, 16, 10, 4 },
-	{ -4, 0, 6, 2, -2, 0, 6, 10, 0, -8 },
-	{ 0, 8, 12, 4, 0, -6, 2, 14, 4, -4 },
-	{ -6, 0, 4, -4, -8, -12, -4, 6, 10, 0 },
-	{ -10, -4, 0, -6, -10, -8, 0, 4, 0, -6 },
+	{ 24, 32, 24, 96, 24, 40, 130, 46, 48, 112 },
+	{ 64, 24, 57, 28, 20, 40, 60, 78, 104, 44 },
+	{ 12, 20, 112, 20, 64, 30, 56, 138, 72, 48 },
+	{ 8, 14, 20, 14, 10, 32, 44, 56, 52, 40 },
+	{ 4, 72, 12, 48, 6, 90, 30, 56, 118, 28 },
+	{ 0, 4, 0, -4, 66, 6, 12, 16, -2, 4 },
+	{ -4, 0, 28, 2, -2, 0, 6, 78, 0, 48 },
+	{ 52, 8, 84, 4, 0, 42, 0, 17, 0, 6 },
+	{ -6, 0, 4, -4, 34, -12, -4, 6, 84, 0 },
+	{ -10, 44, 0, -6, -10, 60, 0, 30, 0, -6 },
 }
+local SKYSCRAPER = 40 -- this far over its lowest neighbour, a building counts as one
 
 City.Districts = {
 	stacks = { name = "The Stacks", roofs = { "garden", "hut", "laundry", "coolers" } },
@@ -71,7 +72,7 @@ local BRIDGES = { ["5,5-6,5"] = true, ["6,5-6,6"] = true, ["10,5-10,6"] = true, 
 
 City.id, City.name, City.origin = 10, "The open city", ORIGIN
 City.street, City.storey, City.roof = STREET, STOREY, ROOF
-City.boxes, City.zips, City.sparks, City.nodes, City.links, City.plots = {}, {}, {}, {}, {}, {}
+City.boxes, City.zips, City.pipes, City.sparks, City.nodes, City.links, City.plots = {}, {}, {}, {}, {}, {}, {}
 City.killY = STREET + 14
 City.checkpoints = {}
 
@@ -115,6 +116,7 @@ for r = 1, 10 do
 			district = if r <= 5 then (if c <= 5 then "stacks" else "exchange") else (if c <= 5 then "market" else "yard"),
 			lanes = {}, -- { upper, from, to }: kept clear of anything in the way
 			open = {}, -- sides with a way through
+			climbs = {}, -- sides with a way up the outside
 			index = (r - 1) * 10 + c,
 		}
 		plot.node = node(plot, plot.y, false)
@@ -160,6 +162,86 @@ local function addLink(a, b, kind, points, seconds)
 	return l
 end
 
+-- A washing line between two roofs, and a link each way along it. `x` is how far right
+-- of the middle it leaves, seen from `a`, and `deep` how far in over the roof of `b` it ends.
+local function line(a, b, frame, gap, rise, x, deep, side)
+	local function at(f, y)
+		return frame * Vector3.new(x, y, -f)
+	end
+	local up = rise > 0
+	local z = { a = at(if up then -deep else 0, 9), b = at(gap + (if up then 0 else deep), rise + 9), plot = a.plot }
+	z.sag = math.min((z.b - z.a).Magnitude * 0.03, 4)
+	table.insert(City.zips, z)
+	for _, e in { { a, 0, 0 }, { b, gap, rise } } do
+		table.insert(e[1].plot.lanes, { upper = e[1].upper, from = e[1].pos, to = at(e[2], e[3]) })
+		table.insert(e[1].plot.lanes, { upper = e[1].upper, from = e[1].pos, to = at(e[2] + (if e[1] == a then -deep else deep), e[3]) })
+	end
+	local back = frame * CFrame.new(0, rise, -gap) * CFrame.Angles(0, math.pi, 0)
+	for _, way in { { a, b, frame, side, x, 0, 1 }, { b, a, back, OPPOSITE[side], -x, gap, -1 } } do
+		local from, to, f, s = way[1], way[2], way[6], way[7]
+		local y0, y1 = if s > 0 then 0 else rise, if s > 0 then rise else 0
+		local climbs = y1 > y0
+		-- Jump for the near end, wherever over the roof it hangs.
+		local start = if climbs then f - s * (deep + 3) else f - s * 1.3
+		local stop = (if s > 0 then gap else 0) + s * (if climbs then 5 else deep + 4)
+		local l = addLink(from, to, "line", {
+			{ pos = at(start - s * 6, y0), radius = 3 },
+			{ pos = at(start, y0), act = "jump", radius = if climbs then 2.5 else nil },
+			{ pos = at(stop, y1), radius = 4, wait = "Ground" },
+			{ pos = to.pos, radius = 5, wait = "Ground" },
+		}, if climbs then 2.5 else -0.3)
+		l.edge, l.gap, l.side, l.x, l.zip = way[3], gap, way[4], way[5], z
+	end
+	return z
+end
+
+-- Up the outside of a building: window units, cleaners' platforms and pipes, from just
+-- over the edge of one roof to the top of the next. Returns the waypoints and where it ends.
+local LEFT, RIGHT = -22, 20 -- where the climb turns round
+local COLUMNS = { -12, -2.5, 7 }
+local function climb(frame, gap, rise, plot, pipeOnly)
+	local points = {}
+	local function at(f, x, y)
+		return frame * Vector3.new(x, y, -f)
+	end
+	local function pipe(x, y)
+		table.insert(City.pipes, { foot = at(gap - 0.7, x, y), top = frame.Position.Y + rise, n = -frame.LookVector, plot = plot })
+	end
+	local function foothold(kind, x, y)
+		local w, h, d = if kind == "unit" then 6.5 elseif x == LEFT or x == RIGHT then 13 else 16, if kind == "unit" then 3.5 else 1, if kind == "unit" then 4.2 else 5.4
+		local b = box(kind, frame * CFrame.new(x, y - h / 2, -(gap - d / 2)), Vector3.new(w, h, d), "route", plot)
+		b.top = frame.Position.Y + rise
+		if w == 13 then
+			-- The hoist frame at the far end stops anyone running off it.
+			box("hoist", frame * CFrame.new(x + math.sign(x) * 6.25, y + 4.5, -(gap - d / 2)), Vector3.new(0.5, 9, d), "route", plot)
+		end
+		table.insert(points, { pos = at(gap - d / 2, x, y), act = "jump", radius = 2, wait = "Ground", step = true })
+	end
+	if pipeOnly then
+		pipe(LANE, -14)
+		return points, LANE
+	end
+	local x, y, way, column = LANE, 2.5, -1, 3
+	foothold(if rise > SKYSCRAPER then "cradle" else "unit", x, y)
+	while rise - y > 11 do
+		y += 7.5
+		column += way
+		if COLUMNS[column] then
+			x = COLUMNS[column]
+			foothold("unit", x, y)
+		else
+			x = if way < 0 then LEFT else RIGHT
+			way = -way
+			foothold("cradle", x, y)
+			if rise - y > 11 and rise - y < 34 then
+				pipe(x, y + 1)
+				break
+			end
+		end
+	end
+	return points, x
+end
+
 local function connect(a, b, side)
 	local pa, pb = a.plot, b.plot
 	local s = SIDES[side]
@@ -188,7 +270,7 @@ local function connect(a, b, side)
 	local function finish(kind, points, seconds)
 		table.insert(points, { pos = b.pos, radius = 5, wait = "Ground" })
 		local l = addLink(a, b, kind, points, seconds)
-		l.edge, l.gap, l.side = frame, gap, side
+		l.edge, l.gap, l.side, l.x = frame, gap, side, if kind == "walkway" then 0 else LANE
 		return l
 	end
 	if not a.upper then
@@ -198,7 +280,7 @@ local function connect(a, b, side)
 		pb.open[OPPOSITE[side]] = true
 	end
 
-	if BRIDGES[name] or (not wide and math.abs(rise) <= 4 and not pa.theme and not pb.theme and (pa.index * 7 + pb.index * 7) % 5 == 0) then
+	if (BRIDGES[name] and math.abs(rise) <= 12) or (not wide and math.abs(rise) <= 4 and not pa.theme and not pb.theme and (pa.index * 7 + pb.index * 7) % 5 == 0) then
 		lanes(0)
 		if pa.index < pb.index then
 			-- One walkway serves both directions.
@@ -206,6 +288,18 @@ local function connect(a, b, side)
 			box("walkway", frame * CFrame.new(0, rise / 2, -gap / 2) * CFrame.Angles(math.atan2(rise, gap), 0, 0) * CFrame.new(0, -0.75, 0), Vector3.new(8, 1.5, run + 1), nil, pa)
 		end
 		return finish("walkway", { { pos = at(-3, 0, 0), radius = 3 }, { pos = at(gap + 3, 0, rise), radius = 3 } })
+	end
+	if wide and (rise < -8 or rise > 2) then
+		-- One line serves both ways. Too steep a one would be a fall.
+		if pa.index < pb.index and math.abs(rise) < 46 then
+			line(a, b, frame, gap, rise, LANE, 9, side)
+		end
+		return
+	elseif rise < -13 then
+		if rise > -46 then
+			line(a, b, frame, gap, rise, LANE, math.clamp(-rise * 0.5, 9, 19), side)
+		end
+		return
 	end
 	lanes(LANE)
 	local leap = { pos = at(-1.3, LANE, 0), act = "jump" }
@@ -226,7 +320,15 @@ local function connect(a, b, side)
 	end
 	local points = if leap.before then { leap.before, leap } else { leap }
 
-	if rise > 14 and not wide then
+	if rise > 14 and not wide and (b.plot.theme or rise > 36 or (pa.index + pb.index * 3) % 4 > 0) then
+		-- Indoors the way in is straight ahead, which is where a pipe comes out.
+		local way, x = climb(frame, gap, rise, pb, b.plot.theme ~= nil or rise < 30)
+		table.move(way, 1, #way, #points + 1, points)
+		pb.climbs[OPPOSITE[side]] = true
+		table.insert(pb.lanes, { upper = b.upper, from = b.pos, to = at(gap, x, rise) })
+		table.insert(points, { pos = at(gap + 6, x, rise), radius = 4, wait = "Ground" })
+		return finish("scale", points, rise / 20)
+	elseif rise > 14 and not wide then
 		-- Rising air fills the gap and lifts the runner over the edge.
 		put("updraft", 1, gap - 1, LANE - (gap - 2) / 2, LANE + (gap - 2) / 2, -24, rise + 2)
 		table.insert(points, { pos = at(gap + 7, LANE, rise), radius = 4, wait = "Ground" })
@@ -235,12 +337,6 @@ local function connect(a, b, side)
 		put("guide", 3, gap - 3, LANE + 2, LANE + 4, -10, 20)
 		table.insert(points, { pos = at(gap + 5, LANE, rise), radius = 4 })
 		return finish("wallrun", points)
-	elseif wide or rise < -13 then
-		local up = rise > 0
-		local z = { a = at(0, LANE, 9), b = at(gap + (if up then 4 else 9), LANE, rise + (if up then 9 else 8)), plot = pa }
-		table.insert(City.zips, z)
-		table.insert(points, { pos = at(gap + 14, LANE, rise), radius = 4, wait = "Ground" })
-		return finish("cable", points, -0.3)
 	end
 	table.insert(points, { pos = at(gap + 6, LANE, rise), radius = 4, wait = if rise > 3 then "Ground" else nil })
 	return finish(if rise > 3 then "climb" else "jump", points, if rise > 3 then 0.6 else 0)
@@ -253,7 +349,7 @@ for r = 1, 10 do
 			local s = SIDES[side]
 			local q = grid[r + s.dr] and grid[r + s.dr][c + s.dc]
 			local across = (s.dr ~= 0 and math.min(r, r + s.dr) == 5) or (s.dc ~= 0 and math.min(c, c + s.dc) == 5)
-			-- Cables cannot end indoors, so no avenue crossing starts or ends there.
+			-- Lines cannot end indoors, so no avenue crossing starts or ends there.
 			if q and not (across and (p.theme or q.theme)) then
 				-- Coming from above, a runner catches the roof edge rather than the doorway.
 				local over = q.top and p.y - q.y > 2
@@ -262,8 +358,73 @@ for r = 1, 10 do
 			-- From the roof of a building with an inside, down to its neighbours.
 			if q and p.top and not across and not q.theme then
 				local drop = p.top.pos.Y - q.y
-				if drop >= 3 and drop <= 12 or drop >= 20 then
+				if drop >= 3 and drop <= 12 or drop >= 20 and drop < 46 then
 					connect(p.top, q.node, side)
+				end
+			end
+		end
+	end
+end
+
+-- Long lines from the skyscrapers, over the roofs next door to the ones beyond.
+local FAR_X = -16
+local function overhead(from, to, plot)
+	for k = 0, 40 do
+		local p = from:Lerp(to, k / 40)
+		for _, q in City.plots do
+			if q ~= plot and math.abs(p.X - q.x) < q.hx + 3 and math.abs(p.Z - q.z) < q.hz + 3 then
+				local top = (if q.top then q.top.pos.Y else q.y) + 18
+				if q ~= City.plotAt(to) and p.Y < top then
+					return false
+				end
+			end
+		end
+	end
+	return true
+end
+for _, p in City.plots do
+	local low = math.huge
+	for _, s in SIDES do
+		local q = grid[p.row + s.dr] and grid[p.row + s.dr][p.column + s.dc]
+		low = math.min(low, if q then q.y else math.huge)
+	end
+	p.tall = not p.theme and p.y - low >= SKYSCRAPER
+end
+for _, p in City.plots do
+	local made = 0
+	local sides: { string } = if p.tall then { "south", "east", "north", "west" } else {}
+	for _, side in sides do
+		local s = SIDES[side]
+		local q = grid[p.row + s.dr * 2] and grid[p.row + s.dr * 2][p.column + s.dc * 2]
+		if not q or made == 2 then
+			continue
+		end
+		local b = q.top or q.node
+		local along = s.dr ~= 0
+		local reachA, reachB = if along then p.hz else p.hx, if along then q.hz else q.hx
+		local gap = math.abs(if along then q.z - p.z else q.x - p.x) - reachA - reachB
+		local rise = b.pos.Y - p.y
+		local frame = CFrame.new(p.node.pos) * CFrame.Angles(0, s.turn, 0) * CFrame.new(0, 0, -reachA)
+		if rise < -8 and rise > -gap * 0.9 and overhead(frame * Vector3.new(FAR_X, 9, 0), frame * Vector3.new(FAR_X, rise + 9, -gap), p) then
+			made += 1
+			line(p.node, b, frame, gap, rise, FAR_X, 14, side)
+		end
+	end
+end
+
+-- Skyscraper walls with no way up still have a unit under most windows. They are solid,
+-- so a long fall past them is not always the end.
+for _, p in City.plots do
+	local sides: { string } = if p.tall then { "north", "west", "south", "east" } else {}
+	for _, side in sides do
+		if not p.climbs[side] then
+			local half = if SIDES[side].dr ~= 0 then p.hz else p.hx
+			local frame = CFrame.new(p.x, p.y, p.z) * CFrame.Angles(0, SIDES[side].turn, 0)
+			for row = 0, 3 do
+				for _, x in { -22, -11, 1, 12, 22 } do
+					if rand() < 0.5 then
+						box("unit", frame * CFrame.new(x, -13.75 - row * 15, -half - 1.6), Vector3.new(6.5, 3.5, 3.2), nil, p).cf *= CFrame.Angles(0, math.pi, 0)
+					end
 				end
 			end
 		end
@@ -471,14 +632,14 @@ end
 -- the runner. Each has the same shape as a course, so boards, ghosts and medals just work.
 City.trials = {}
 for i, t in {
-	{ "Washday", "Through the laundry, out over the greenhouse.", { 27, 36, 58 }, { { 5, 2 }, { 4, 4 }, { 2, 4 }, { 1, 2, true } } },
-	{ "Closing Bell", "Lobby to gallery before the doors lock.", { 21, 28, 45 }, { { 5, 8 }, { 4, 7 }, { 2, 7 }, { 1, 9, true } } },
-	{ "Last Orders", "Arcade, noodle bar, arcade.", { 34, 46, 74 }, { { 6, 2 }, { 8, 4 }, { 9, 2 }, { 10, 4 } } },
-	{ "Dead Freight", "Over the containers, through the racks.", { 33, 44, 72 }, { { 6, 8 }, { 8, 9 }, { 9, 8 }, { 10, 10 } } },
-	{ "Crosstown", "One side of the city to the other.", { 26, 35, 56 }, { { 3, 1 }, { 3, 5 }, { 3, 8 }, { 3, 10 } } },
-	{ "Downhill All the Way", "North edge to south edge.", { 38, 51, 82 }, { { 1, 4 }, { 4, 4 }, { 7, 3 }, { 10, 4 } } },
-	{ "Thin Air", "Ride the vents to the highest roof.", { 25, 34, 54 }, { { 6, 6 }, { 5, 8 }, { 3, 9 }, { 3, 8 } } },
-	{ "The Long Night", "Four districts, one lap.", { 75, 100, 160 }, { { 5, 3 }, { 2, 3 }, { 3, 7 }, { 7, 8 }, { 8, 3 }, { 4, 2 } } },
+	{ "Washday", "Through the laundry, up the pipes, over the greenhouse.", { 36, 48, 78 }, { { 5, 2 }, { 4, 4 }, { 2, 4 }, { 1, 2, true } } },
+	{ "Closing Bell", "Lobby to gallery before the doors lock.", { 24, 32, 52 }, { { 5, 8 }, { 4, 7 }, { 2, 7 }, { 1, 9, true } } },
+	{ "Last Orders", "Arcade, noodle bar, arcade.", { 35, 47, 75 }, { { 6, 2 }, { 8, 4 }, { 9, 2 }, { 10, 4 } } },
+	{ "Dead Freight", "Over the containers, through the racks.", { 35, 47, 75 }, { { 6, 8 }, { 8, 9 }, { 9, 8 }, { 10, 10 } } },
+	{ "Crosstown", "Side to side, over the top of two skyscrapers.", { 55, 74, 118 }, { { 3, 1 }, { 3, 5 }, { 3, 8 }, { 3, 10 } } },
+	{ "Downhill All the Way", "Skyscraper to street market, mostly by washing line.", { 55, 74, 118 }, { { 1, 4 }, { 4, 4 }, { 7, 3 }, { 10, 4 } } },
+	{ "Thin Air", "Up the outside to the highest roof in the city.", { 28, 38, 60 }, { { 6, 6 }, { 5, 8 }, { 3, 9 }, { 3, 8 } } },
+	{ "The Long Night", "Four districts, one lap.", { 111, 150, 240 }, { { 5, 3 }, { 2, 3 }, { 3, 7 }, { 7, 8 }, { 8, 3 }, { 4, 2 } } },
 } do
 	local nodes = {}
 	for k, at in t[4] do
@@ -532,7 +693,8 @@ Flow.Moves = {
 	roll = { 50, "Clean roll" },
 	wallrun = { 40, "Wall run" },
 	vault = { 30, "Vault" },
-	zip = { 30, "Cable ride" },
+	zip = { 30, "Line ride" },
+	pipe = { 25, "Pipe climb" },
 	slide = { 20, "Slide" },
 	mantle = { 20, "Ledge grab" },
 	updraft = { 20, "Updraft" },
@@ -574,9 +736,9 @@ function Flow:event(name)
 	return points, move[2], fresh
 end
 
--- Long wall-runs and cable rides hold the chain open.
+-- Long wall-runs, climbs and line rides hold the chain open.
 function Flow:update(dt, state)
-	if self.chain > 0 and state ~= "WallRun" and state ~= "Zip" then
+	if self.chain > 0 and state ~= "WallRun" and state ~= "Zip" and state ~= "Pipe" then
 		self.left -= dt
 		if self.left <= 0 then
 			self.chain, self.left, self.last = 0, 0, nil
@@ -640,7 +802,7 @@ local function builder(origin)
 	end
 
 	function L.zip(f0, x0, y0, f1, x1, y1)
-		table.insert(L.zips, { a = at(f0, x0, y0), b = at(f1, x1, y1) })
+		table.insert(L.zips, { a = at(f0, x0, y0), b = at(f1, x1, y1), sag = 2.5 })
 	end
 
 	-- face: direction a runner looks after respawning here, as (forward, right)
@@ -754,7 +916,7 @@ local function firstLight()
 	L.spark(262, 4.5, 21)
 
 	L.deck(285, 330, -18, 18, 6)
-	L.checkpoint(298, 0, 6, "JUMP for the cable to ride it.")
+	L.checkpoint(298, 0, 6, "JUMP for the washing line to ride it. They work both ways.")
 	L.go(328, 0, "jump")
 	L.zip(330, 0, 15, 430, 0, -4)
 	L.spark(385, 0, 1)
@@ -860,7 +1022,7 @@ local function stormbreak()
 	L.deck(304, 350, -12, 12, 0)
 	L.go(330, 0, "roll", 0.1)
 	L.spark(308, -10, 3)
-	L.checkpoint(326, 0, 0, "Climb, then catch the cable.")
+	L.checkpoint(326, 0, 0, "Climb, then catch the line.")
 	L.go(344, 0, "jump")
 	L.deck(350, 380, -18, 18, 13)
 	L.go(362, 0, nil, nil, "Ground")
@@ -977,6 +1139,15 @@ local T = {
 	zipReach = 3,
 	zipHang = 6,
 	zipMax = 55,
+	zipClimb = 36, -- the clip winds itself up a line that slopes the other way
+
+	pipeReach = 2.9, -- from the runner's middle to the pipe
+	pipeSide = 2.2,
+	pipeHold = 1.5,
+	pipeClimb = 22,
+	pipeSurge = 38, -- each press of jump is a quick pull upwards
+	pipeDown = 18,
+	pipeSlide = 36,
 
 	draftAccel = 260,
 	draftMax = 42,
@@ -998,10 +1169,11 @@ local function unit(v)
 	return if v.Magnitude > 1e-4 then v.Unit else ZERO
 end
 
-function Motor.new(boxes, zips, killY)
+function Motor.new(boxes, zips, killY, pipes)
 	local self = setmetatable({}, Motor)
 	self.world = World.new(boxes)
 	self.zips = zips or {}
+	self.pipes = pipes or {}
 	self.killY = killY or -math.huge
 	self:reset(ZERO)
 	return self
@@ -1015,7 +1187,7 @@ function Motor:reset(pos)
 	self.wallBox, self.climbBox = nil, nil
 	self.wallNormal, self.wallSide = ZERO, 0
 	self.cling, self.clinging = 0, false
-	self.zipCooldown, self.rising = 0, false
+	self.zipCooldown, self.pipeCooldown, self.rising = 0, 0, false
 	self.stamina, self.exhausted, self.sprinting, self.restIn = 1, false, false, 0
 	self.events = {}
 	self.near = {}
@@ -1106,14 +1278,15 @@ function Motor:resetWalls()
 	self.cling = T.clingTime
 end
 
--- Look for a ledge just ahead whose top is within `reach` of the feet.
-function Motor:tryLedge(dir, reach)
+-- Look for a ledge just ahead whose top is within `reach` of the feet. `out` is how
+-- much further off the wall than usual the runner is.
+function Motor:tryLedge(dir, reach, out)
 	if dir.Magnitude < 0.5 then
 		return false
 	end
-	local probe = self.pos + dir * (T.radius + 0.9)
+	local probe = self.pos + dir * (T.radius + 0.9 + (out or 0))
 	local hit, inside = World.ray(self.near, probe + UP * reach, -UP, reach - T.stepHeight)
-	if inside or not hit or hit.normal.Y < 0.7 then
+	if inside or not hit or hit.normal.Y < 0.7 or hit.box.kind == "hoist" then
 		return false
 	end
 	local to = Vector3.new(probe.X, hit.point.Y + 0.05, probe.Z) + dir * 0.3
@@ -1166,7 +1339,7 @@ function Motor:tryClimb(input)
 		return false
 	end
 	local hit = World.ray(self.near, self.pos + UP * 3, input.look, T.radius + 1)
-	if not hit or math.abs(hit.normal.Y) > 0.2 or hit.box == self.climbBox then
+	if not hit or math.abs(hit.normal.Y) > 0.2 or hit.box == self.climbBox or hit.box.kind == "hoist" then
 		return false
 	end
 	local n = unit(flat(hit.normal))
@@ -1182,7 +1355,13 @@ function Motor:tryClimb(input)
 	return true
 end
 
-function Motor:tryZip()
+-- A washing line hangs in a shallow curve. Where it is a fraction `k` of the way along.
+function Motor.onLine(z, k)
+	return z.a:Lerp(z.b, k) - UP * ((z.sag or 0) * 4 * k * (1 - k))
+end
+
+-- Lines can be ridden both ways: towards whichever end the runner is looking at.
+function Motor:tryZip(input)
 	if self.zipCooldown > 0 then
 		return false
 	end
@@ -1190,14 +1369,43 @@ function Motor:tryZip()
 	for _, z in self.zips do
 		local ab = z.b - z.a
 		local len = ab.Magnitude
-		local dir = ab / len
-		local s = math.clamp((hands - z.a):Dot(dir), 0, len)
-		if s < len - 6 and (z.a + dir * s - hands).Magnitude < T.zipReach then
-			self.zip = { a = z.a, dir = dir, len = len, s = s, speed = math.max(self.vel:Dot(dir), 20) }
-			self:resetWalls()
-			self:set("Zip")
-			self:emit("zip")
-			return true
+		local k = math.clamp((hands - z.a):Dot(ab) / (len * len), 0, 1)
+		if (Motor.onLine(z, k) - hands).Magnitude < T.zipReach then
+			local facing = input.look:Dot(unit(flat(ab)))
+			local way = if facing > 0 then 1 else -1
+			local left = if way > 0 then (1 - k) * len else k * len
+			if left > 6 and math.abs(facing) > 0.25 then
+				self.zip = { line = z, way = way, len = len, k = k, speed = math.max(self.vel:Dot(ab / len) * way, 20) }
+				self:resetWalls()
+				self:set("Zip")
+				self:emit("zip")
+				return true
+			end
+		end
+	end
+	return false
+end
+
+-- A pipe is { foot, top, n }: its lowest point, the height it ends at, and the way out
+-- from the wall it is fixed to.
+-- On foot, only walking squarely into one takes hold of it.
+function Motor:tryPipe(input, onFoot)
+	if self.pipeCooldown > 0 then
+		return false
+	end
+	local wish = unit(input.move)
+	for _, p in self.pipes do
+		local d = flat(p.foot - self.pos)
+		if d.Magnitude < 4 and wish:Dot(p.n) < (if onFoot then -0.75 else -0.3) and self.pos.Y + 3 > p.foot.Y and self.pos.Y < p.top - 2 then
+			local off = -d:Dot(p.n)
+			if off > -0.5 and off < (if onFoot then 1.8 else T.pipeReach) and (d + p.n * off).Magnitude < (if onFoot then 1.2 else T.pipeSide) then
+				self.pipe = p
+				self:resetWalls()
+				self.vel = UP * math.clamp(self.vel.Y, T.pipeClimb, T.pipeSurge)
+				self:set("Pipe")
+				self:emit("pipe")
+				return true
+			end
 		end
 	end
 	return false
@@ -1308,7 +1516,7 @@ function Motor:stepGround(dt, input)
 	end
 	self.vel = dir * speed
 
-	if not self.low and wish.Magnitude > 0.5 and self:tryLedge(wish, T.vaultReach) then
+	if not self.low and wish.Magnitude > 0.5 and (self:tryPipe(input, true) or self:tryLedge(wish, T.vaultReach)) then
 		return
 	end
 	self:move(dt)
@@ -1387,14 +1595,16 @@ function Motor:stepAir(dt, input)
 	end
 	self.vel = h + UP * vy
 
-	if self:tryZip() then
+	if self:tryZip(input) then
 		return
 	end
 	local wish = unit(input.move)
 	if vy < 30 and wish:Dot(input.look) > 0.3 and self:tryLedge(wish, T.ledgeReach) then
 		return
 	end
-	if self:tryWallRun(input) or self:tryClimb(input) then
+	-- Not in the instant after a ledge grab, or the wall behind a narrow ledge would
+	-- carry the runner straight off the end of it.
+	if self:tryPipe(input) or self.coyote <= 0 and (self:tryWallRun(input) or self:tryClimb(input)) then
 		return
 	end
 
@@ -1504,18 +1714,86 @@ function Motor:stepMantle(dt)
 	end
 end
 
+function Motor:leavePipe()
+	self.pipeCooldown = 0.35
+	self.coyote, self.rising = 0, false
+	self:set("Air")
+end
+
+-- Forwards climbs, back climbs down, crouch slides down, and jump is a quick pull up.
+-- Look along the wall or away from it and jump to leap that way.
+function Motor:stepPipe(dt, input)
+	local p = self.pipe
+	local n, look = p.n, input.look
+	local away = look:Dot(n)
+	if self.jumpBuffer > 0 then
+		local along = look - n * away
+		if away > 0.2 then
+			self.pipeCooldown, self.wallNormal = 0.35, n
+			self.vel = ZERO
+			self:wallJump(input)
+			return
+		elseif along.Magnitude > 0.6 then
+			self.pipeCooldown = 0.35
+			self.vel = along.Unit * 22 + n * 3
+			self:jumpUp(T.jump)
+			return
+		end
+		self.jumpBuffer = 0
+		self.vel = UP * T.pipeSurge
+	end
+	local into = -unit(input.move):Dot(n)
+	local vy = self.vel.Y
+	if input.crouch then
+		vy = -T.pipeSlide
+	elseif away > 0.2 then
+		vy = 0 -- turned round: hang on and line up the leap
+	elseif into > 0.3 then
+		vy = if vy > T.pipeClimb then math.max(vy - 50 * dt, T.pipeClimb) else math.min(vy + 150 * dt, T.pipeClimb)
+		if self:tryLedge(-n, T.ledgeReach, T.pipeHold - 0.8) then
+			return
+		end
+	else
+		vy = if into < -0.3 then -T.pipeDown else 0
+	end
+	local y = self.pos.Y + vy * dt
+	if y > p.top - 2.2 then
+		y, vy = math.max(p.top - 2.2, self.pos.Y), 0
+	end
+	self.vel = UP * vy
+	local at = flat(self.pos):Lerp(flat(p.foot) + n * T.pipeHold, math.min(14 * dt, 1))
+	self.pos = at + UP * y
+	if vy < 0 then
+		local floor = self:ground(T.stepHeight, 0)
+		if floor then
+			self.pipeCooldown = 0.35
+			self.vel = ZERO
+			self:land(floor)
+			return
+		end
+	end
+	if y + 3 < p.foot.Y then
+		self:leavePipe()
+	end
+end
+
 function Motor:stepZip(dt)
 	local z = self.zip
-	z.speed = math.min(z.speed + 35 * dt, T.zipMax)
-	z.s += z.speed * dt
-	self.vel = z.dir * z.speed
-	self.pos = z.a + z.dir * math.min(z.s, z.len) - UP * T.zipHang
+	local line = z.line
+	local from = Motor.onLine(line, z.k)
+	local slope = (line.b.Y - line.a.Y) / z.len * z.way
+	local cap = T.zipMax + (T.zipClimb - T.zipMax) * math.clamp(slope * 3, 0, 1)
+	z.speed = if z.speed > cap then math.max(z.speed - 60 * dt, cap) else math.min(z.speed + 35 * dt, cap)
+	z.k = math.clamp(z.k + z.way * z.speed * dt / z.len, 0, 1)
+	local at = Motor.onLine(line, z.k)
+	self.vel = unit(at - from) * z.speed
+	self.pos = at - UP * T.zipHang
 	if self.jumpBuffer > 0 then
 		self.zipCooldown = 0.5
 		self:jumpUp(26)
-	elseif z.s >= z.len then
+	elseif z.k == 0 or z.k == 1 then
 		self.zipCooldown = 0.5
-		self.vel, self.coyote = flat(self.vel), 0
+		self.vel, self.coyote = unit(flat(line.b - line.a)) * z.way * math.min(z.speed, 42), 0
 		self:set("Air")
 	end
 end
@@ -1544,7 +1822,7 @@ function Motor:step(dt, input)
 	end
 	self.time += dt
 	self.stateTime += dt
-	for _, k in { "jumpBuffer", "coyote", "rollBuffer", "stun", "zipCooldown" } do
+	for _, k in { "jumpBuffer", "coyote", "rollBuffer", "stun", "zipCooldown", "pipeCooldown" } do
 		self[k] = math.max(self[k] - dt, 0)
 	end
 	self.turning = math.max((self.turning or 0) - dt, 0)
@@ -1612,7 +1890,7 @@ Progress.Jobs = {
 	{ id = "vault", text = "Vault %d times", goal = 10 },
 	{ id = "slide", text = "Slide %d times", goal = 10 },
 	{ id = "roll", text = "Roll out of %d long drops", goal = 3 },
-	{ id = "zip", text = "Ride %d cables", goal = 4 },
+	{ id = "zip", text = "Ride %d washing lines", goal = 4 },
 	{ id = "medals", text = "Earn %d medals", goal = 2 },
 	{ id = "trials", text = "Finish %d time trials in the city", goal = 3 },
 	{ id = "flow", text = "Score %d flow in one run", goal = 900, single = true },
@@ -2853,6 +3131,7 @@ local EVENTS = {
 	vault = { "swoosh", 1.3 },
 	mantle = { "swoosh", 1 },
 	zip = { "ping", 0.8 },
+	pipe = { "ping", 0.55 },
 	updraft = { "swoosh", 0.55 },
 	dead = { "land", 0.45 },
 	exhausted = { "ping", 0.5 },
@@ -2896,6 +3175,7 @@ local FOR_STATE = {
 	WallRun = "run",
 	Climb = "climb",
 	Mantle = "climb",
+	Pipe = "climb",
 	Slide = "jump",
 	Zip = "fall",
 }
@@ -3284,6 +3564,7 @@ return Ghost
             <string name="Source"><![CDATA[-- Everything you see that is not the runner. Each client builds only the course
 -- it is playing, so the city can be dense without costing other players anything.
 local Course = require(script.Course)
+local Heli = require(script.Heli)
 local Kit = require(script.Kit)
 local Rain = require(script.Rain)
 local Skyline = require(script.Skyline)
@@ -3311,6 +3592,7 @@ local function applyTier()
 	local tier = Graphics.tier
 	Rain.setTier(tier)
 	Sky.setTier(tier)
+	Heli.setTier(tier)
 	if current then
 		current.detail.Parent = if tier >= 2 then current.root else nil
 		for _, light in current.lights do
@@ -3329,6 +3611,7 @@ function Graphics.start(tier)
 	Sky.start(workspace.CurrentCamera)
 	Rain.start()
 	Traffic.start(Random.new(7))
+	Heli.start()
 end
 
 function Graphics.setTier(tier)
@@ -3435,6 +3718,7 @@ function Graphics.update(dt, eye, look, vel, origin, world)
 	Rain.update(clock, step, eye, vel, world)
 	Sky.update(clock, step, eye, look)
 	Traffic.update(clock, step, eye, origin, current ~= nil and current.town ~= nil)
+	Heli.update(clock, step, eye, world, current ~= nil and current.town ~= nil)
 	if current then
 		for _, fn in current.animators do
 			fn(clock, step, eye)
@@ -3455,9 +3739,110 @@ return Graphics
           </Properties>
           <Item class="ModuleScript" referent="25">
             <Properties>
+              <string name="Name">Climb</string>
+              <string name="Source"><![CDATA[-- What hangs on the outside of a building: window units, cleaners' platforms and pipes.
+-- Anything orange is part of a way up.
+local Kit = require(script.Parent.Kit)
+
+local Climb = {}
+
+local M = Enum.Material
+local C = Kit.Colors
+local CASE = { Color3.fromRGB(186, 184, 174), Color3.fromRGB(164, 170, 178), Color3.fromRGB(196, 186, 164) }
+local PIPE = Color3.fromRGB(206, 210, 218)
+
+-- A PTAC: the heating and cooling box under a hotel window. Out of the wall is +Z.
+function Climb.unit(ctx, b)
+	local s, cf, rng = b.size, b.cf, ctx.rng
+	local case = Kit.pick(rng, CASE)
+	Kit.part(ctx.base, "Ptac", cf, s, case, M.Metal)
+	local front = cf * CFrame.new(0, 0, s.Z / 2)
+	Kit.part(ctx.base, "Grille", front * CFrame.new(-0.5, -0.1, 0.03), Vector3.new(s.X * 0.72, s.Y * 0.66, 0.1), C.dark, M.Metal)
+	for i = -1, 1 do
+		Kit.part(ctx.detail, "Slat", front * CFrame.new(-0.5, -0.1 + i * s.Y * 0.17, 0.1), Vector3.new(s.X * 0.72, 0.16, 0.12), case, M.Metal)
+	end
+	Kit.glow(ctx.detail, "Status", front * CFrame.new(s.X * 0.41, s.Y * 0.22, 0.05), Vector3.new(0.3, 0.3, 0.1), C.air)
+	local ends: { number } = if b.look == "route" then { -1, 1 } else {}
+	for _, x in ends do
+		Kit.part(ctx.detail, "Bracket", cf * CFrame.new(x * s.X * 0.36, -s.Y / 2 - 0.5, -s.Z * 0.2) * CFrame.Angles(-0.5, 0, 0), Vector3.new(0.3, 0.3, s.Z * 0.7), C.metal, M.Metal)
+	end
+	-- The window it serves.
+	local wall = cf * CFrame.new(0, s.Y / 2, -s.Z / 2)
+	Kit.part(ctx.detail, "Frame", wall * CFrame.new(0, 3.6, 0.08), Vector3.new(s.X + 0.6, 5.6, 0.12), C.metal, M.Metal)
+	Kit.glow(ctx.base, "Lit", wall * CFrame.new(0, 3.6, 0.14), Vector3.new(s.X - 0.2, 4.9, 0.14), Kit.pick(rng, Kit.Windows):Lerp(C.dark, Kit.between(rng, 0, 0.45)))
+	if b.look == "route" then
+		Kit.glow(ctx.base, "Lip", cf * CFrame.new(0, s.Y / 2 - 0.15, s.Z / 2 + 0.05), Vector3.new(s.X, 0.3, 0.12), C.guide)
+		for _, x in { -1, 1 } do
+			Kit.glow(ctx.base, "Lip", cf * CFrame.new(x * (s.X / 2 + 0.05), s.Y / 2 - 0.15, 0), Vector3.new(0.12, 0.3, s.Z), C.guide)
+		end
+	end
+end
+
+-- A window cleaners' platform on its ropes. Nobody is on it.
+function Climb.cradle(ctx, b)
+	local s, cf = b.size, b.cf
+	local top = cf * CFrame.new(0, s.Y / 2, 0)
+	Kit.part(ctx.base, "Deck", cf, s, Color3.fromRGB(150, 156, 168), M.DiamondPlate)
+	Kit.glow(ctx.base, "Lip", top * CFrame.new(0, -0.2, s.Z / 2 + 0.06), Vector3.new(s.X, 0.3, 0.12), C.guide)
+	for _, x in { -1, 1 } do
+		Kit.glow(ctx.base, "Lip", top * CFrame.new(x * (s.X / 2 + 0.06), -0.2, 0), Vector3.new(0.12, 0.3, s.Z), C.guide)
+		-- Ropes up to an arm on the roof.
+		local rope = b.top - b.cf.Position.Y
+		local foot = CFrame.new(x * (s.X / 2 - 0.3), 0, s.Z / 2 - 0.3)
+		Kit.part(ctx.base, "Rope", cf * foot * CFrame.new(0, rope / 2 + 0.5, 0), Vector3.new(0.14, rope + 1, 0.14), C.dark)
+		Kit.part(ctx.detail, "Davit", cf * CFrame.new(x * (s.X / 2 - 0.3), rope + 1, -0.6), Vector3.new(0.5, 0.5, s.Z + 2), C.metal, M.Metal)
+	end
+	if s.X < 15 then
+		-- A rail where nobody has to come in from the front.
+		for _, y in { 1.8, 3.4 } do
+			Kit.part(ctx.detail, "Rail", top * CFrame.new(0, y, s.Z / 2 - 0.1), Vector3.new(s.X, 0.16, 0.16), C.white, M.Metal)
+		end
+	end
+	Kit.column(ctx.detail, "Bucket", top * CFrame.new(-s.X * 0.3, 0.6, s.Z * 0.34), 0.55, 1.2, Kit.Neon[2]:Lerp(C.dark, 0.3))
+	local lamp = Kit.glow(ctx.base, "WorkLamp", top * CFrame.new(0, 0.3, s.Z * 0.44), Vector3.new(2, 0.5, 0.3), C.white)
+	if s.X > 15 then -- one to a climb, on the platform it starts from
+		Kit.light(lamp, "PointLight", Color3.fromRGB(255, 238, 210), 40, 3)
+	end
+end
+
+-- The frame at the far end of a platform, with the hoist that winds it up and down.
+function Climb.hoist(ctx, b)
+	local s, cf = b.size, b.cf
+	for _, z in { -1, 1 } do
+		Kit.part(ctx.base, "Hoist", cf * CFrame.new(0, 0, z * (s.Z / 2 - 0.25)), Vector3.new(s.X, s.Y, 0.5), C.metal, M.Metal)
+	end
+	for _, y in { -0.1, 0.48 } do
+		Kit.part(ctx.base, "Hoist", cf * CFrame.new(0, y * s.Y, 0), Vector3.new(s.X, 0.5, s.Z), C.metal, M.Metal)
+	end
+	Kit.part(ctx.base, "Mesh", cf, Vector3.new(0.15, s.Y, s.Z), Color3.fromRGB(150, 160, 180), M.DiamondPlate, 0.45)
+	Kit.part(ctx.detail, "Winch", cf * CFrame.new(0, 1.6, 0), Vector3.new(0.9, 1.8, 1.6), Kit.Colors.guideDark, M.Metal)
+end
+
+function Climb.pipe(ctx, p)
+	local at = CFrame.lookAt(p.foot, p.foot + p.n)
+	local tall = p.top - p.foot.Y - 0.3
+	Kit.column(ctx.base, "Pipe", at * CFrame.new(0, tall / 2, 0), 0.5, tall, PIPE)
+	-- Bends into the wall at both ends, so it is plain where it starts and stops.
+	for _, y in { 0, tall } do
+		Kit.tube(ctx.base, "Elbow", at * CFrame.new(0, y, 0.45) * CFrame.Angles(0, math.pi / 2, 0), 0.56, 1.3, PIPE)
+	end
+	for y = 2, tall - 1, 6 do
+		Kit.column(ctx.base, "Collar", at * CFrame.new(0, y, 0), 0.62, 0.4, C.guide, M.Neon)
+		Kit.part(ctx.detail, "Clamp", at * CFrame.new(0, y, 0.5), Vector3.new(1.9, 0.5, 0.5), C.metal, M.Metal)
+	end
+end
+
+return Climb
+]]></string>
+            </Properties>
+          </Item>
+          <Item class="ModuleScript" referent="26">
+            <Properties>
               <string name="Name">Course</string>
               <string name="Source"><![CDATA[-- Dresses the collision boxes of a course. Anything solid here fills its box,
 -- and nothing decorative sticks up where the runner could hit it.
+local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Shared")
+local Motor = require(Shared:WaitForChild("Motor"))
 local Kit = require(script.Parent.Kit)
 local Skyline = require(script.Parent.Skyline)
 
@@ -3465,7 +3850,9 @@ local Course = {}
 
 local M = Enum.Material
 local C = Kit.Colors
-local ROOF = { Color3.fromRGB(62, 66, 86), M.Concrete }
+-- Floors are pale and walls dark, so an edge can be read at a run.
+local ROOF = { Color3.fromRGB(150, 154, 170), M.Concrete }
+local PALE = Color3.fromRGB(196, 202, 214)
 
 local function chevron(parent, cf, size, color, transparency)
 	-- Lies flat on `cf` as two bars meeting at a tip that points along -Z.
@@ -3505,6 +3892,31 @@ local function lamp(ctx, top, x, z, side, color)
 	Kit.shaft(head, Vector3.zero, Vector3.new(0, -9.5, 0), 1, 9, color, 0.82)
 end
 
+-- A floodlight on a mast outside the edge, aimed in across the roof.
+local function flood(ctx, top, x, z, color)
+	local head = (top * CFrame.new(x, 15, z)).Position
+	local aim = (top * CFrame.new(x * -0.15, 0, z * -0.15)).Position
+	Kit.part(ctx.base, "Mast", top * CFrame.new(x, 4, z), Vector3.new(0.6, 22, 0.6), C.metal, M.Metal)
+	local look = CFrame.lookAt(head, aim)
+	Kit.part(ctx.base, "Bar", look, Vector3.new(5.4, 0.4, 0.4), C.metal, M.Metal)
+	for i = -1, 1 do
+		Kit.part(ctx.base, "Case", look * CFrame.new(i * 1.8, 0, -0.5), Vector3.new(1.6, 1.5, 0.8), C.dark, M.Metal)
+		local lens = Kit.glow(ctx.base, "Flood", look * CFrame.new(i * 1.8, 0, -0.95), Vector3.new(1.3, 1.2, 0.14), color)
+		if i == 0 then
+			Kit.light(lens, "SpotLight", color, 60, 7, { Face = Enum.NormalId.Front, Angle = 118 })
+			Kit.shaft(lens, Vector3.zero, Vector3.new(0, 0, -34), 4, 24, color, 0.8)
+		end
+	end
+end
+
+-- A painted line round the edge of a floor, just in from the drop.
+local function border(parent, top, w, d)
+	for _, s in { -1, 1 } do
+		Kit.part(parent, "Border", top * CFrame.new(0, 0.02, s * (d / 2 - 1.9)), Vector3.new(w - 3, 0.06, 0.8), C.paint)
+		Kit.part(parent, "Border", top * CFrame.new(s * (w / 2 - 1.9), 0.02, 0), Vector3.new(0.8, 0.06, d - 4.6), C.paint)
+	end
+end
+
 local function roofDeck(ctx, box, index)
 	local rng, s = ctx.rng, box.size
 	local top = box.cf * CFrame.new(0, s.Y / 2, 0)
@@ -3536,6 +3948,8 @@ local function roofDeck(ctx, box, index)
 		Kit.tube(ctx.detail, "Pipe", top * CFrame.new(side * (s.X / 2 + 0.6), -3.6, 0) * CFrame.Angles(0, math.pi / 2, 0), 0.3, s.Z * 0.7, C.guideDark, M.Metal)
 	end
 
+	border(ctx.base, top, s.X, s.Z)
+
 	-- Roof panels: thin seams, drains and standing water.
 	for z = -s.Z / 2 + 8, s.Z / 2 - 8, 8 do
 		Kit.part(ctx.detail, "Seam", top * CFrame.new(0, 0.005, z), Vector3.new(s.X, 0.03, 0.12), C.dark)
@@ -3560,14 +3974,14 @@ local function roofDeck(ctx, box, index)
 	number.Size = UDim2.fromScale(1, 1)
 	number.Font = Enum.Font.GothamBlack
 	number.TextScaled = true
-	number.TextTransparency = 0.55
-	number.TextColor3 = C.white
+	number.TextTransparency = 0.35
+	number.TextColor3 = C.metal
 	number.Text = string.format("%02d", index)
 	number.Parent = gui
 	gui.Parent = pad
 
 	local tint = if index % 2 == 0 then Color3.fromRGB(150, 206, 255) else Color3.fromRGB(255, 176, 214)
-	lamp(ctx, top, s.X / 2, s.Z * 0.28, 1, tint)
+	flood(ctx, top, s.X / 2 + 0.6, s.Z * 0.28, tint:Lerp(C.white, 0.6))
 	lamp(ctx, top, -s.X / 2, -s.Z * 0.28, -1, tint)
 end
 
@@ -3693,36 +4107,43 @@ local function fan(ctx, box)
 	table.insert(ctx.drafts, box)
 end
 
-local function cable(ctx, zip)
-	local mid, len = (zip.a + zip.b) / 2, (zip.b - zip.a).Magnitude
-	Kit.glow(ctx.base, "Cable", CFrame.lookAt(mid, zip.b), Vector3.new(0.22, 0.22, len), C.guide)
-	local dir = (zip.b - zip.a).Unit
-	for _, e in { zip.a, zip.b } do
-		local gate = CFrame.lookAt(e, e + Vector3.new(dir.X, 0, dir.Z))
-		-- Frame well outside the line the runner hangs on.
-		Kit.part(ctx.base, "GateTop", gate * CFrame.new(0, 1.2, 0), Vector3.new(13, 0.8, 0.8), C.metal, M.Metal)
-		for _, s in { -1, 1 } do
-			Kit.part(ctx.base, "GateLeg", gate * CFrame.new(s * 6.5, -8, 0), Vector3.new(0.8, 19, 0.8), C.metal, M.Metal)
-			Kit.glow(ctx.detail, "GateLight", gate * CFrame.new(s * 6.5, 0, 0.45), Vector3.new(0.3, 2.4, 0.1), C.guide)
-		end
-		Kit.tube(ctx.base, "Pulley", gate * CFrame.new(0, 0.5, 0), 0.7, 0.4, C.guide, M.Neon)
+-- An empty washing line: a loop of cord over a wheel on a post at each end, with a few
+-- pegs left on it. The lower cord is the one the clip runs along.
+local CORD, PEGS = Color3.fromRGB(226, 214, 190), { Color3.fromRGB(206, 164, 108), Color3.fromRGB(96, 168, 196), Color3.fromRGB(206, 96, 112) }
+local function washingLine(ctx, zip)
+	local len = (zip.b - zip.a).Magnitude
+	local n = math.clamp(math.ceil(len / 16), 4, 10)
+	local last = zip.a
+	for i = 1, n do
+		local p = Motor.onLine(zip, i / n)
+		local cf = CFrame.lookAt((last + p) / 2, p)
+		local long = (p - last).Magnitude + 0.1
+		Kit.glow(ctx.base, "Cord", cf, Vector3.new(0.2, 0.2, long), C.guide)
+		Kit.part(ctx.detail, "Return", cf * CFrame.new(0, 1.1, 0), Vector3.new(0.12, 0.12, long), CORD, M.Fabric)
+		last = p
 	end
-	-- Pulses of light run down the cable.
-	local pulses = {}
-	for i = 1, 5 do
-		pulses[i] = Kit.glow(ctx.detail, "Pulse", CFrame.new(zip.a), Vector3.new(0.45, 0.45, 3), C.white)
+	for s = 7, len - 7, 9 do
+		local k = (s + Kit.between(ctx.rng, -3, 3)) / len
+		local p = Motor.onLine(zip, k)
+		Kit.part(ctx.detail, "Peg", CFrame.new(p - Vector3.new(0, 0.25, 0)), Vector3.new(0.22, 0.8, 0.22), Kit.pick(ctx.rng, PEGS), M.Wood)
 	end
-	ctx.animate(function(t)
-		for i, p in pulses do
-			local a = (t * 0.35 + i / #pulses) % 1
-			local at = zip.a:Lerp(zip.b, a)
-			p.CFrame = CFrame.lookAt(at, at + dir)
-		end
-	end)
+	for i, e in { zip.a, zip.b } do
+		local out = (if i == 1 then zip.b - zip.a else zip.a - zip.b) * Vector3.new(1, 0, 1)
+		local at = CFrame.lookAt(e, e + out)
+		-- The post stands to one side, clear of whoever is hanging from the line.
+		local x = if i == 1 then 2.8 else -2.8
+		Kit.column(ctx.base, "Post", at * CFrame.new(x, -3.4, 0), 0.3, 11.2, PALE, M.Metal)
+		Kit.part(ctx.base, "Foot", at * CFrame.new(x, -8.8, 0), Vector3.new(1.8, 0.4, 1.8), C.metal, M.Metal)
+		Kit.part(ctx.base, "Arm", at * CFrame.new(x / 2, 1.9, 0), Vector3.new(3.4, 0.35, 0.35), PALE, M.Metal)
+		Kit.part(ctx.detail, "Brace", at * CFrame.new(x * 0.78, 1, 0) * CFrame.Angles(0, 0, math.sign(x) * 0.8), Vector3.new(2, 0.2, 0.2), PALE, M.Metal)
+		Kit.part(ctx.base, "Hanger", at * CFrame.new(0, 1.2, 0), Vector3.new(0.2, 1.6, 0.3), C.metal, M.Metal)
+		Kit.tube(ctx.base, "Wheel", at * CFrame.new(0, 0.55, 0), 0.62, 0.3, C.guide, M.Neon)
+		Kit.tube(ctx.base, "Hub", at * CFrame.new(0, 0.55, 0), 0.34, 0.36, C.dark, M.Metal)
+	end
 end
 
 -- The open city is put together from the same pieces.
-Course.puddle, Course.lamp, Course.wall, Course.rail, Course.duct, Course.slab, Course.fan, Course.cable = puddle, lamp, runWall, rail, duct, slab, fan, cable
+Course.puddle, Course.lamp, Course.wall, Course.rail, Course.duct, Course.slab, Course.fan, Course.line, Course.flood, Course.border = puddle, lamp, runWall, rail, duct, slab, fan, washingLine, flood, border
 
 function Course.build(ctx, level)
 	local decks, props = 0, 0
@@ -3748,7 +4169,7 @@ function Course.build(ctx, level)
 		end
 	end
 	for _, zip in level.zips do
-		cable(ctx, zip)
+		washingLine(ctx, zip)
 	end
 end
 
@@ -3756,7 +4177,7 @@ return Course
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="26">
+          <Item class="ModuleScript" referent="27">
             <Properties>
               <string name="Name">Furniture</string>
               <string name="Source"><![CDATA[-- What the solid objects on the city's roofs and in its rooms look like. Each one
@@ -4108,7 +4529,148 @@ return Furniture
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="27">
+          <Item class="ModuleScript" referent="28">
+            <Properties>
+              <string name="Name">Heli</string>
+              <string name="Source"><![CDATA[-- Police helicopters. Each circles the runner and sweeps a searchlight over the roofs.
+-- They only light the way; nobody is being chased.
+local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Shared")
+local World = require(Shared:WaitForChild("World"))
+local Kit = require(script.Parent.Kit)
+
+local Heli = {}
+
+local M = Enum.Material
+local WHITE, NAVY = Color3.fromRGB(208, 214, 226), Color3.fromRGB(34, 44, 82)
+local RED, BLUE = Color3.fromRGB(255, 52, 64), Color3.fromRGB(56, 120, 255)
+local BEAM = Color3.fromRGB(232, 240, 255)
+local DOWN = Vector3.new(0, -1, 0)
+local LENS = Vector3.new(0, -2.5, -4)
+local THROW = 46 -- a spotlight reaches 60 studs at most, so the lamp itself rides this far from the ground
+
+local craft = {}
+local shown = 2
+
+local function build(folder, phase)
+	local here = CFrame.new(0, -900, 0)
+	local h = { phase = phase, parts = {}, offsets = {}, rotors = {} }
+	local function add(part, offset)
+		table.insert(h.parts, part)
+		table.insert(h.offsets, offset)
+		return part
+	end
+	local along = CFrame.Angles(0, math.pi / 2, 0)
+	add(Kit.part(folder, "Body", here, Vector3.new(4.6, 4.4, 9), NAVY, M.Metal), CFrame.new())
+	add(Kit.part(folder, "Band", here, Vector3.new(4.7, 1.1, 9.1), WHITE, M.Metal), CFrame.new(0, -0.3, 0))
+	add(Kit.wedge(folder, "Cockpit", here, Vector3.new(4.2, 3, 3.6), Kit.Colors.glass, M.Glass), CFrame.new(0, 0.5, -6.2))
+	add(Kit.part(folder, "Chin", here, Vector3.new(4.2, 1.4, 3.4), NAVY, M.Metal), CFrame.new(0, -1.5, -6))
+	add(Kit.tube(folder, "Boom", here, 0.7, 13, NAVY, M.Metal), CFrame.new(0, 0.9, 10.5) * along)
+	add(Kit.part(folder, "Fin", here, Vector3.new(0.4, 4.4, 2.4), WHITE, M.Metal), CFrame.new(0, 2.4, 16.4))
+	add(Kit.part(folder, "Mast", here, Vector3.new(1.2, 1.6, 1.8), Kit.Colors.metal, M.Metal), CFrame.new(0, 2.8, 0))
+	for _, s in { -1, 1 } do
+		add(Kit.tube(folder, "Skid", here, 0.22, 10, Kit.Colors.metal, M.Metal), CFrame.new(s * 2.5, -3.7, -0.5) * along)
+		add(Kit.part(folder, "Strut", here, Vector3.new(0.3, 1.8, 0.3), Kit.Colors.metal, M.Metal), CFrame.new(s * 2.3, -2.9, 0))
+	end
+	h.red = add(Kit.glow(folder, "Red", here, Vector3.new(1.4, 0.5, 1), RED), CFrame.new(-1.5, 2.4, -2.6))
+	h.blue = add(Kit.glow(folder, "Blue", here, Vector3.new(1.4, 0.5, 1), BLUE), CFrame.new(1.5, 2.4, -2.6))
+	h.flash = Kit.light(h.parts[1], "PointLight", RED, 36, 3)
+	for i = 0, 1 do
+		table.insert(h.rotors, { part = Kit.part(folder, "Blade", here, Vector3.new(24, 0.14, 1), Kit.Colors.dark, M.Metal, 0.35), at = CFrame.new(0, 3.8, 0), turn = i * math.pi / 2 })
+	end
+	table.insert(h.rotors, { part = Kit.part(folder, "Blade", here, Vector3.new(0.12, 4, 0.5), Kit.Colors.dark, M.Metal, 0.3), at = CFrame.new(0.5, 3, 16.6), tail = true, turn = 0 })
+	-- The lamp, its shaft through the rain, and where it falls.
+	h.lens = Kit.glow(folder, "Lens", here, Vector3.new(1.6, 1.6, 0.6), BEAM)
+	h.shaft = Kit.shaft(h.lens, Vector3.zero, Vector3.new(0, 0, -60), 1.4, 15, BEAM, 0.5)
+	h.lamp = Kit.part(folder, "Lamp", here, Vector3.one * 0.2, BEAM, nil, 1)
+	h.spot = Kit.light(h.lamp, "SpotLight", BEAM, 60, 9, { Face = Enum.NormalId.Front, Angle = 46 })
+	h.pool = Kit.column(folder, "Pool", here, 10, 0.05, BEAM, M.Neon, 0.9)
+	return h
+end
+
+function Heli.start()
+	local folder = Kit.folder("Helicopters", workspace)
+	for i = 1, 2 do
+		craft[i] = build(folder, i * math.pi)
+	end
+end
+
+function Heli.setTier(tier)
+	shown = if tier >= 2 then 2 else 1
+	for _, h in craft do
+		h.spot.Enabled = tier >= 2
+		h.flash.Enabled = tier >= 3
+	end
+end
+
+local function floorUnder(world, p, depth)
+	local hit = World.ray(world:column(p), p, DOWN, depth)
+	return hit and hit.point.Y
+end
+
+local AWAY = CFrame.new(0, -900, 0)
+
+-- `city` says the towers are in `world`; beside a course they are only scenery, so
+-- there the helicopters keep to the canyon.
+function Heli.update(t, dt, eye, world, city)
+	for i, h in craft do
+		if i > shown then
+			if not h.gone then
+				h.gone = true
+				for _, list in { h.parts, { h.lens, h.lamp, h.pool, h.rotors[1].part, h.rotors[2].part, h.rotors[3].part } } do
+					for _, p in list do
+						p.CFrame = AWAY
+					end
+				end
+			end
+			continue
+		end
+		h.gone = false
+		-- Follows loosely, so it drifts in behind a fast runner and catches up.
+		if not h.home or (h.home - eye).Magnitude > 300 then
+			h.home, h.y = eye, nil
+		end
+		h.home = h.home:Lerp(eye, 1 - math.exp(-0.7 * dt))
+		local a = t * 0.13 + h.phase
+		local around = if city then Vector3.new(math.cos(a) * 72, 0, math.sin(a) * 72) else Vector3.new(math.cos(a) * 20, 0, math.sin(a) * 46 - 60)
+		local at = h.home + around
+		local top = city and floorUnder(world, Vector3.new(at.X, 400, at.Z), 500)
+		local y = math.max(h.home.Y + 44 + 4 * math.sin(t * 0.4 + i), (top or -1000) + 22)
+		h.y = if h.y then h.y + (y - h.y) * (1 - math.exp(-1.2 * dt)) else y
+		at = Vector3.new(at.X, h.y, at.Z)
+		local heading = if city then -a else -a * 0.2
+		local hull = CFrame.new(at) * CFrame.Angles(0, heading + math.pi, 0) * CFrame.Angles(-0.1, 0, if city then 0.14 else 0.05 * math.sin(a))
+		for k, p in h.parts do
+			p.CFrame = hull * h.offsets[k]
+		end
+		for _, r in h.rotors do
+			r.part.CFrame = hull * r.at * (if r.tail then CFrame.Angles(t * 23, 0, 0) else CFrame.Angles(0, t * 19 + r.turn, 0))
+		end
+		-- Red and blue take turns, about once a second and softly.
+		local k = 0.5 + 0.5 * math.sin(t * 5 + i)
+		h.red.Transparency, h.blue.Transparency = 0.7 * (1 - k), 0.7 * k
+		h.flash.Color = BLUE:Lerp(RED, k)
+
+		-- The light wanders over the roofs around the runner.
+		local b = t * 0.31 + i * 2.4
+		local aim = h.home + Vector3.new(math.cos(b) * 30, 0, math.sin(b * 0.8) * 30 - (if city then 0 else 25))
+		local ground = floorUnder(world, aim + Vector3.new(0, 24, 0), 90)
+		local target = Vector3.new(aim.X, ground or eye.Y - 30, aim.Z)
+		h.target = if h.target and (h.target - target).Magnitude < 200 then h.target:Lerp(target, 1 - math.exp(-5 * dt)) else target
+		local from = hull * LENS
+		local way = h.target - from
+		local look = CFrame.lookAt(from, h.target + Vector3.new(0.01, 0, 0.01))
+		h.lens.CFrame = look
+		h.shaft.Attachment1.Position = Vector3.new(0, 0, -way.Magnitude)
+		h.lamp.CFrame = CFrame.lookAt(h.target - way.Unit * math.min(THROW, way.Magnitude), h.target + Vector3.new(0.01, 0, 0.01))
+		h.pool.CFrame = if ground then CFrame.new(aim.X, ground + 0.09, aim.Z) * CFrame.Angles(0, 0, math.pi / 2) else AWAY
+	end
+end
+
+return Heli
+]]></string>
+            </Properties>
+          </Item>
+          <Item class="ModuleScript" referent="29">
             <Properties>
               <string name="Name">Kit</string>
               <string name="Source"><![CDATA[-- Small helpers every scenery module builds with. Parts are decoration only:
@@ -4124,6 +4686,7 @@ Kit.Colors = {
 	concrete = Color3.fromRGB(74, 78, 98),
 	glass = Color3.fromRGB(16, 24, 42),
 	white = Color3.fromRGB(226, 238, 255),
+	paint = Color3.fromRGB(246, 244, 232), -- lines painted on floors
 	red = Color3.fromRGB(255, 46, 58),
 }
 Kit.Neon = {
@@ -4269,7 +4832,7 @@ return Kit
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="28">
+          <Item class="ModuleScript" referent="30">
             <Properties>
               <string name="Name">Rain</string>
               <string name="Source"><![CDATA[-- Rain as real streaks that fall, hit the course and splash. Made of parts on
@@ -4423,7 +4986,7 @@ return Rain
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="29">
+          <Item class="ModuleScript" referent="31">
             <Properties>
               <string name="Name">Signs</string>
               <string name="Source"><![CDATA[-- Lit signs, video screens and holograms. Every brand here is made up.
@@ -4651,7 +5214,7 @@ return Signs
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="30">
+          <Item class="ModuleScript" referent="32">
             <Properties>
               <string name="Name">Sky</string>
               <string name="Source"><![CDATA[-- Night lighting, storm clouds, screen effects and lightning.
@@ -4660,8 +5223,8 @@ local Kit = require(script.Parent.Kit)
 
 local Sky = { lightning = true, onThunder = nil }
 
-local AMBIENT = Color3.fromRGB(84, 88, 128)
-local OUTDOOR = Color3.fromRGB(96, 98, 148)
+local AMBIENT = Color3.fromRGB(122, 126, 160)
+local OUTDOOR = Color3.fromRGB(142, 144, 188)
 local FLASH = Color3.fromRGB(190, 200, 255)
 
 local function effect(class, parent, props)
@@ -4680,8 +5243,8 @@ local nextStrike, flash, thunderAt = 6, 0, nil
 function Sky.start(camera)
 	Lighting.ClockTime = 0.4
 	Lighting.GeographicLatitude = 25
-	Lighting.Brightness = 2
-	Lighting.ExposureCompensation = 0.3
+	Lighting.Brightness = 2.8
+	Lighting.ExposureCompensation = 0.55
 	Lighting.Ambient = AMBIENT
 	Lighting.OutdoorAmbient = OUTDOOR
 	Lighting.ColorShift_Top = Color3.fromRGB(90, 120, 200)
@@ -4690,16 +5253,16 @@ function Sky.start(camera)
 	Lighting.GlobalShadows = true
 	effect("Sky", Lighting, { StarCount = 0, CelestialBodiesShown = false })
 	effect("Atmosphere", Lighting, {
-		Density = 0.34,
+		Density = 0.3,
 		Offset = 0.1,
-		Color = Color3.fromRGB(112, 84, 168),
-		Decay = Color3.fromRGB(40, 64, 128),
+		Color = Color3.fromRGB(132, 112, 186),
+		Decay = Color3.fromRGB(62, 84, 148),
 		Glare = 0,
-		Haze = 2,
+		Haze = 1.7,
 	})
-	effect("Clouds", workspace.Terrain, { Cover = 0.86, Density = 0.75, Color = Color3.fromRGB(104, 82, 142) })
-	effect("BloomEffect", Lighting, { Intensity = 0.75, Size = 30, Threshold = 1.05 })
-	color = effect("ColorCorrectionEffect", Lighting, { Contrast = 0.16, Saturation = 0.14, TintColor = Color3.fromRGB(240, 244, 255) })
+	effect("Clouds", workspace.Terrain, { Cover = 0.86, Density = 0.75, Color = Color3.fromRGB(132, 112, 172) })
+	effect("BloomEffect", Lighting, { Intensity = 0.6, Size = 26, Threshold = 1.2 })
+	color = effect("ColorCorrectionEffect", Lighting, { Contrast = 0.08, Saturation = 0.14, TintColor = Color3.fromRGB(240, 244, 255) })
 	depth = effect("DepthOfFieldEffect", Lighting, { FarIntensity = 0.12, NearIntensity = 0, FocusDistance = 60, InFocusRadius = 120 })
 	for i = 1, 14 do
 		bolt[i] = Kit.glow(camera, "Bolt", CFrame.new(0, -500, 0), Vector3.new(1.6, 1.6, 30), Color3.fromRGB(214, 222, 255), 1)
@@ -4753,7 +5316,7 @@ return Sky
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="31">
+          <Item class="ModuleScript" referent="33">
             <Properties>
               <string name="Name">Skyline</string>
               <string name="Source"><![CDATA[-- The city around a course: detailed blocks along the route, simpler towers
@@ -5066,13 +5629,14 @@ return Skyline
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="32">
+          <Item class="ModuleScript" referent="34">
             <Properties>
               <string name="Name">Town</string>
               <string name="Source"><![CDATA[-- The open city's scenery. A plain shell of every building always stands; roofs, signs
 -- and rooms are only fitted out around the runner, a little each frame.
 local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Shared")
 local City = require(Shared:WaitForChild("City"))
+local Climb = require(script.Parent.Climb)
 local Course = require(script.Parent.Course)
 local Furniture = require(script.Parent.Furniture)
 local Kit = require(script.Parent.Kit)
@@ -5089,34 +5653,38 @@ local function rgb(r, g, b)
 	return Color3.fromRGB(r, g, b)
 end
 local N = Kit.Neon
+-- Walls are dark and floors pale: the eye has to find an edge at a full run.
 local STYLES = {
-	stacks = { wall = rgb(92, 72, 76), material = M.Brick, roof = rgb(70, 66, 82), neon = { N[4], N[1] }, windows = { 1, 2 } },
-	exchange = { wall = rgb(50, 62, 92), material = M.Metal, roof = rgb(56, 66, 92), neon = { N[2], N[3] }, windows = { 3, 4 } },
-	market = { wall = rgb(78, 58, 84), material = M.Concrete, roof = rgb(66, 60, 84), neon = { N[1], N[5] }, windows = { 1, 5 } },
-	yard = { wall = rgb(58, 74, 80), material = M.CorrodedMetal, roof = rgb(62, 70, 78), neon = { N[3], N[4] }, windows = { 2, 3 } },
+	stacks = { wall = rgb(116, 90, 92), material = M.Brick, roof = rgb(164, 152, 148), neon = { N[4], N[1] }, windows = { 1, 2 } },
+	exchange = { wall = rgb(66, 82, 120), material = M.Metal, roof = rgb(146, 158, 182), neon = { N[2], N[3] }, windows = { 3, 4 } },
+	market = { wall = rgb(102, 76, 108), material = M.Concrete, roof = rgb(162, 146, 168), neon = { N[1], N[5] }, windows = { 1, 5 } },
+	yard = { wall = rgb(76, 98, 104), material = M.CorrodedMetal, roof = rgb(146, 160, 158), neon = { N[3], N[4] }, windows = { 2, 3 } },
 }
 local ROOMS = {
-	apartment = { wall = rgb(150, 124, 120), floor = rgb(118, 86, 66), material = M.WoodPlanks, light = rgb(255, 206, 150), rug = rgb(104, 50, 72) },
-	hideout = { wall = rgb(84, 104, 112), floor = rgb(70, 72, 84), material = M.Concrete, light = rgb(150, 240, 220), rug = rgb(40, 92, 98) },
-	office = { wall = rgb(122, 134, 158), floor = rgb(64, 74, 96), material = M.Fabric, light = rgb(206, 226, 255), rug = rgb(54, 62, 84) },
-	gallery = { wall = rgb(200, 198, 208), floor = rgb(168, 166, 176), material = M.Marble, light = rgb(244, 236, 255), rug = rgb(96, 88, 110) },
-	greenhouse = { wall = rgb(104, 120, 104), floor = rgb(92, 84, 74), material = M.Cobblestone, light = rgb(214, 176, 255), rug = rgb(50, 92, 66) },
-	laundry = { wall = rgb(164, 184, 192), floor = rgb(140, 156, 162), material = M.SmoothPlastic, light = rgb(206, 240, 255), rug = rgb(88, 130, 146) },
-	servers = { wall = rgb(56, 66, 88), floor = rgb(44, 50, 66), material = M.DiamondPlate, light = rgb(110, 190, 255), rug = rgb(34, 40, 56) },
-	workshop = { wall = rgb(112, 104, 100), floor = rgb(78, 76, 80), material = M.Concrete, light = rgb(255, 220, 176), rug = rgb(62, 58, 62) },
-	arcade = { wall = rgb(70, 54, 104), floor = rgb(46, 36, 72), material = M.Fabric, light = rgb(226, 110, 255), rug = rgb(84, 40, 104) },
-	noodles = { wall = rgb(138, 84, 70), floor = rgb(96, 64, 56), material = M.WoodPlanks, light = rgb(255, 176, 120), rug = rgb(128, 48, 48) },
+	apartment = { wall = rgb(132, 104, 104), floor = rgb(172, 132, 100), material = M.WoodPlanks, light = rgb(255, 206, 150), rug = rgb(104, 50, 72) },
+	hideout = { wall = rgb(76, 96, 106), floor = rgb(138, 140, 148), material = M.Concrete, light = rgb(150, 240, 220), rug = rgb(40, 92, 98) },
+	office = { wall = rgb(84, 96, 126), floor = rgb(132, 144, 168), material = M.Fabric, light = rgb(206, 226, 255), rug = rgb(54, 62, 84) },
+	gallery = { wall = rgb(146, 142, 164), floor = rgb(212, 208, 216), material = M.Marble, light = rgb(244, 236, 255), rug = rgb(96, 88, 110) },
+	greenhouse = { wall = rgb(82, 102, 88), floor = rgb(154, 146, 130), material = M.Cobblestone, light = rgb(214, 176, 255), rug = rgb(50, 92, 66) },
+	laundry = { wall = rgb(114, 140, 154), floor = rgb(194, 204, 208), material = M.SmoothPlastic, light = rgb(206, 240, 255), rug = rgb(88, 130, 146) },
+	servers = { wall = rgb(52, 62, 84), floor = rgb(116, 124, 144), material = M.DiamondPlate, light = rgb(110, 190, 255), rug = rgb(34, 40, 56) },
+	workshop = { wall = rgb(96, 86, 82), floor = rgb(152, 148, 144), material = M.Concrete, light = rgb(255, 220, 176), rug = rgb(62, 58, 62) },
+	arcade = { wall = rgb(70, 52, 108), floor = rgb(120, 104, 160), material = M.Fabric, light = rgb(226, 110, 255), rug = rgb(84, 40, 104) },
+	noodles = { wall = rgb(120, 62, 52), floor = rgb(166, 122, 96), material = M.WoodPlanks, light = rgb(255, 176, 120), rug = rgb(128, 48, 48) },
 }
 
 local byPlot = {}
 for _, plot in City.plots do
-	byPlot[plot] = { boxes = {}, zips = {}, exits = {} }
+	byPlot[plot] = { boxes = {}, zips = {}, pipes = {}, exits = {} }
 end
 for _, b in City.boxes do
 	table.insert(byPlot[b.plot].boxes, b)
 end
 for _, z in City.zips do
 	table.insert(byPlot[z.plot].zips, z)
+end
+for _, p in City.pipes do
+	table.insert(byPlot[p.plot].pipes, p)
 end
 for _, l in City.links do
 	if l.edge then
@@ -5138,10 +5706,11 @@ local function shellOf(ctx, plot)
 		local half, wide = if k % 2 == 0 then plot.hz else plot.hx, if k % 2 == 0 then w else d
 		local face = CFrame.new(plot.x, 0, plot.z) * CFrame.Angles(0, k * math.pi / 2, 0) * CFrame.new(0, 0, -half)
 		Kit.glow(ctx.base, "Trim", face * CFrame.new(0, top - 1.1, -0.08), Vector3.new(wide, 0.25, 0.2), neon)
-		for y = plot.y - 14, City.street + 14, -15 do
+		-- On a skyscraper the lit strips line up with the windows over the units.
+		for y = plot.y - (if plot.tall then 8.5 else 14), City.street + 14, -15 do
 			local run = Kit.between(rng, 0.2, 0.8) * wide
 			local color = Kit.Windows[Kit.pick(rng, style.windows)]
-			Kit.glow(ctx.base, "Lit", face * CFrame.new(Kit.between(rng, -0.46, 0.46) * (wide - run), y, -0.06), Vector3.new(run, 4, 0.16), color:Lerp(C.dark, Kit.between(rng, 0.1, 0.6)))
+			Kit.glow(ctx.base, "Lit", face * CFrame.new(Kit.between(rng, -0.46, 0.46) * (wide - run), y, -0.06), Vector3.new(run, 4, 0.16), color:Lerp(C.dark, Kit.between(rng, 0, 0.5)))
 		end
 	end
 	for _, b in byPlot[plot].boxes do
@@ -5173,7 +5742,16 @@ local function shellOf(ctx, plot)
 	end
 	-- Orange marks every way off a roof, and is used for nothing else.
 	for _, l in byPlot[plot].exits do
-		local at = l.edge * CFrame.new(if l.kind == "walkway" then 0 else 7, 0, 0)
+		local at = l.edge * CFrame.new(l.x, 0, 0)
+		if l.zip then
+			-- A mark under the near end of a washing line.
+			local near = if (l.zip.a - l.edge.Position).Magnitude < (l.zip.b - l.edge.Position).Magnitude then l.zip.a else l.zip.b
+			at *= CFrame.new(0, 0, math.max(l.edge:PointToObjectSpace(near).Z + 2, 3))
+			for _, s in { -1, 1 } do
+				Kit.glow(ctx.base, "Exit", at * CFrame.new(s * 1, 0.05, 0) * CFrame.Angles(0, -s * 0.8, 0), Vector3.new(3.2, 0.1, 0.7), C.guide)
+			end
+			continue
+		end
 		Kit.glow(ctx.base, "Exit", at * CFrame.new(0, 0.03, 0.5), Vector3.new(8, 0.1, 1), C.guide)
 		Kit.glow(ctx.base, "Exit", at * CFrame.new(0, -0.3, -0.1), Vector3.new(8, 0.5, 0.2), C.guide)
 	end
@@ -5271,13 +5849,14 @@ local function roof(ctx, plot, y, upper)
 	local function clear(x, z, r)
 		return not vent or math.max(math.abs(plot.x + x - vent.X), math.abs(plot.z + z - vent.Z)) > 7.5 + r
 	end
+	Course.border(ctx.base, top, w, d)
 	-- Panel seams stop short of the hatch.
 	for i = -2, 2 do
 		if clear(0, i * d / 6, 0) then
-			Kit.part(ctx.detail, "Seam", top * CFrame.new(0, 0.01, i * d / 6), Vector3.new(w, 0.03, 0.14), C.dark)
+			Kit.part(ctx.detail, "Seam", top * CFrame.new(0, 0.01, i * d / 6), Vector3.new(w - 5, 0.03, 0.2), C.metal)
 		end
 		if clear(i * w / 6, 0, 0) then
-			Kit.part(ctx.detail, "Seam", top * CFrame.new(i * w / 6, 0.01, 0), Vector3.new(0.14, 0.03, d), C.dark)
+			Kit.part(ctx.detail, "Seam", top * CFrame.new(i * w / 6, 0.01, 0), Vector3.new(0.2, 0.03, d - 5), C.metal)
 		end
 	end
 	for _ = 1, 3 do
@@ -5287,7 +5866,15 @@ local function roof(ctx, plot, y, upper)
 		end
 	end
 	local s = if plot.index % 2 == 0 then 1 else -1
-	Course.lamp(ctx, top, s * w / 2, s * d * 0.3, s, Kit.Windows[Kit.pick(rng, style.windows)]:Lerp(C.white, 0.4))
+	Course.flood(ctx, top, s * (w / 2 + 0.6), s * d * 0.3, if plot.index % 3 == 0 then rgb(255, 232, 198) else rgb(216, 232, 255))
+	if plot.tall then
+		-- A landing pad for the helicopters.
+		Kit.column(ctx.base, "Pad", top * CFrame.new(0, 0.03, 0), 9.5, 0.05, C.paint)
+		Kit.column(ctx.base, "Pad", top * CFrame.new(0, 0.05, 0), 8.6, 0.05, rgb(70, 84, 112), M.Concrete)
+		for x = -1, 1 do
+			Kit.part(ctx.base, "Pad", top * CFrame.new(x * 2.6, 0.08, 0), Vector3.new(if x == 0 then 4 else 1.3, 0.05, if x == 0 then 1.3 else 9), C.paint)
+		end
+	end
 	-- Corner posts and ledges give the upper walls some depth.
 	for k = 0, 3 do
 		local turn = CFrame.Angles(0, k * math.pi / 2, 0)
@@ -5307,7 +5894,7 @@ local function signs(ctx, plot)
 	local rng, style = ctx.rng, STYLES[plot.district]
 	local put = 0
 	for k, side in { "north", "west", "south", "east" } do
-		if put < 2 and Kit.chance(rng, if plot.district == "market" then 0.6 else 0.35) then
+		if put < 2 and not plot.climbs[side] and not plot.tall and Kit.chance(rng, if plot.district == "market" then 0.6 else 0.35) then
 			put += 1
 			local half = if k % 2 == 1 then plot.hz else plot.hx
 			local face = CFrame.new(plot.x, plot.y, plot.z) * CFrame.Angles(0, (k - 1) * math.pi / 2, 0) * CFrame.new(0, 0, -half)
@@ -5318,22 +5905,6 @@ local function signs(ctx, plot)
 			else
 				Signs.wide(ctx, face * CFrame.new(0, -11, -1.4), 30, 8, neon)
 			end
-		end
-	end
-end
-
--- Lines of washing between poles, over the heads of anyone running under.
-local function washing(ctx, plot, y)
-	local rng = ctx.rng
-	local top = CFrame.new(plot.x, y, plot.z)
-	for _, s in { -1, 1 } do
-		Kit.part(ctx.base, "Pole", top * CFrame.new(s * 15, 6, 15), Vector3.new(0.35, 12, 0.35), C.metal, M.Metal)
-	end
-	Kit.part(ctx.detail, "Line", top * CFrame.new(0, 11.8, 15), Vector3.new(30, 0.08, 0.08), C.dark)
-	for x = -12, 12, 3 do
-		if Kit.chance(rng, 0.75) then
-			local h = Kit.between(rng, 1.4, 2.4)
-			Kit.part(ctx.detail, "Cloth", top * CFrame.new(x, 11.7 - h / 2, 15), Vector3.new(Kit.between(rng, 1.4, 2.4), h, 0.1), Kit.pick(rng, N):Lerp(C.white, 0.5):Lerp(C.dark, 0.35), M.Fabric)
 		end
 	end
 end
@@ -5359,6 +5930,8 @@ local function dress(ctx, plot)
 			Course.fan(ctx, b)
 		elseif b.kind == "barrier" then
 			Course.duct(ctx, b)
+		elseif Climb[b.kind] then
+			Climb[b.kind](ctx, b)
 		elseif b.kind == "guide" then
 			if b.size.Z > 10 then
 				Course.wall(ctx, b)
@@ -5368,16 +5941,17 @@ local function dress(ctx, plot)
 		end
 	end
 	for _, z in mine.zips do
-		Course.cable(ctx, z)
+		Course.line(ctx, z)
+	end
+	for _, p in mine.pipes do
+		Climb.pipe(ctx, p)
 	end
 	if plot.theme then
 		room(ctx, plot)
 		roof(ctx, plot, plot.y + City.roof, true)
 	else
 		roof(ctx, plot, plot.y, false)
-		if plot.district == "stacks" and plot.index % 2 == 0 then
-			washing(ctx, plot, plot.y)
-		elseif plot.district == "market" and plot.index % 2 == 0 then
+		if plot.district == "market" and plot.index % 2 == 0 then
 			lanterns(ctx, plot, plot.y)
 		end
 	end
@@ -5484,7 +6058,7 @@ return Town
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="33">
+          <Item class="ModuleScript" referent="35">
             <Properties>
               <string name="Name">Traffic</string>
               <string name="Source"><![CDATA[-- Flying traffic in the canyon, a few survey drones and one slow airship.
@@ -5657,11 +6231,11 @@ return Traffic
             </Properties>
           </Item>
         </Item>
-        <Item class="ModuleScript" referent="34">
+        <Item class="ModuleScript" referent="36">
           <Properties>
             <string name="Name">Hands</string>
             <string name="Source"><![CDATA[-- The runner's arms in front of the camera: a robot's plated forearms,
--- jointed fingers, a wrist strip that shows stamina, and the anchor clip for cables.
+-- jointed fingers, a wrist strip that shows stamina, and the anchor clip for washing lines.
 local Hands = {}
 Hands.__index = Hands
 
@@ -5743,10 +6317,10 @@ local function buildArm(model, side)
 	return arm
 end
 
--- The anchor clip: a hook for the cable and a grip bar, joined by a line that runs
+-- The anchor clip: a hook for the line and a grip bar, joined by a line that runs
 -- over the shoulder. A second line goes back to the socket it is kept in.
-local HANG = 6 -- the cable's height above the feet; zipHang in Motor
-local REACH, THROW = 0.14, 0.32 -- seconds: hand behind the back, then up to the cable
+local HANG = 6 -- the line's height above the feet; zipHang in Motor
+local REACH, THROW = 0.14, 0.32 -- seconds: hand behind the back, then up to the line
 local GRIP = CFrame.new(0.72, -1.12, -1.6)
 local SHOULDER, SOCKET = Vector3.new(1.6, 0.2, -0.35), Vector3.new(0.5, -1.9, 0.7)
 
@@ -5824,6 +6398,10 @@ local function pose(motor, side, stride)
 	elseif state == "Climb" then
 		local reach = math.sin(t * 14 + (if side > 0 then math.pi else 0))
 		return CFrame.new(side * 0.6, 0.05 + 0.45 * reach, -1.35) * CFrame.Angles(1.2, 0, 0), 0.25
+	elseif state == "Pipe" then
+		-- Hand over hand, in time with the climb, one either side of the pipe.
+		local reach = math.sin(motor.pos.Y * 0.95 + (if side > 0 then math.pi else 0))
+		return CFrame.new(side * 0.56, 0.05 + 0.5 * reach, -1.3) * CFrame.Angles(1.15, side * 0.15, side * 0.9), 0.8
 	elseif state == "Mantle" then
 		local a = math.clamp(t / motor.mantle.time, 0, 1)
 		return CFrame.new(side * 0.65, 0.15 - 1.4 * a, -1.4) * CFrame.Angles(0.4 - 0.5 * a, side * 0.2, 0), 0.3
@@ -5875,7 +6453,7 @@ function Hands:anchor(camera, motor, feet)
 	local hand = camera * self.arms[2].offset * CFrame.new(-0.2, -0.05, -0.42)
 	local bar = if t < THROW then hand else camera * GRIP
 	clip.bar.CFrame = bar
-	-- The hook flies up with the hand, then rides the cable itself.
+	-- The hook flies up with the hand, then rides the line itself.
 	local cable = feet + Vector3.new(0, HANG, 0)
 	local hook = if t < THROW then hand.Position:Lerp(cable, math.clamp((t - REACH) / (THROW - REACH), 0, 1)) else cable
 	local along = CFrame.lookAt(hook, hook + motor.vel)
@@ -5944,7 +6522,7 @@ return Hands
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="35">
+        <Item class="ModuleScript" referent="37">
           <Properties>
             <string name="Name">Hud</string>
             <string name="Source"><![CDATA[-- Course menu, in-run display and results.
@@ -6308,7 +6886,7 @@ return Hud
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="36">
+        <Item class="ModuleScript" referent="38">
           <Properties>
             <string name="Name">Look</string>
             <string name="Source"><![CDATA[-- Where the runner is looking. The game turns the camera itself, so moving the mouse
@@ -6409,7 +6987,7 @@ return Look
 ]]></string>
           </Properties>
         </Item>
-        <Item class="LocalScript" referent="37">
+        <Item class="LocalScript" referent="39">
           <Properties>
             <string name="Name">Main</string>
             <string name="Source"><![CDATA[-- Runs the game on the client: input -> motor -> body, camera, HUD and course rules.
@@ -6445,10 +7023,10 @@ local BASE_FOV, FAST_FOV = 82, 100
 
 local motors = {}
 for _, level in ipairs(Levels) do
-	motors[level.id] = Motor.new(level.boxes, level.zips, level.killY)
+	motors[level.id] = Motor.new(level.boxes, level.zips, level.killY, level.pipes)
 end
 -- The city and its trials are one place.
-motors[City.id] = Motor.new(City.boxes, City.zips, City.killY)
+motors[City.id] = Motor.new(City.boxes, City.zips, City.killY, City.pipes)
 for _, trial in City.trials do
 	motors[trial.id] = motors[City.id]
 end
@@ -6851,8 +7429,17 @@ local function checkCourse()
 	end
 end
 
+local told = {} -- how a pipe or a line works, the first time each is used
+local TELL = {
+	pipe = "Forward climbs, JUMP pulls up faster, SLIDE drops. Look sideways or away and JUMP to leap off.",
+	zip = "Washing lines run both ways. JUMP lets go.",
+}
 local function onEvent(name)
 	Audio.event(name)
+	if TELL[name] and not told[name] then
+		told[name] = true
+		Hud.hint(TELL[name])
+	end
 	local points, move = flow:event(name)
 	if points then
 		Hud.move(points, move)
@@ -7260,7 +7847,7 @@ end
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="38">
+        <Item class="ModuleScript" referent="40">
           <Properties>
             <string name="Name">Menu</string>
             <string name="Source"><![CDATA[-- The menu between runs: the city map, courses, today's jobs, outfits, fastest times, settings,
@@ -7801,7 +8388,7 @@ return Menu
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="39">
+        <Item class="ModuleScript" referent="41">
           <Properties>
             <string name="Name">Roam</string>
             <string name="Source"><![CDATA[-- The open city between runs: where trials start, hideouts, and the orange line that
@@ -7950,7 +8537,7 @@ function Roam.trace(links)
 				else
 					for k = 1, 3 do
 						local s = k / 4
-						table.insert(points, a:Lerp(b, s) + UP * (if l.kind == "cable" then 4 * (1 - s) else 20 * s * (1 - s)))
+						table.insert(points, a:Lerp(b, s) + UP * (if l.kind == "line" then 4 * (1 - s) else 20 * s * (1 - s)))
 					end
 				end
 				table.insert(points, b)
@@ -8024,7 +8611,7 @@ return Roam
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="40">
+        <Item class="ModuleScript" referent="42">
           <Properties>
             <string name="Name">Sparks</string>
             <string name="Source"><![CDATA[-- Hidden sparks on the current course. Ones already found are shown dimmed.
@@ -8101,7 +8688,7 @@ return Sparks
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="41">
+  <Item class="Workspace" referent="43">
     <Properties>
       <string name="Name">Workspace</string>
       <float name="FallenPartsDestroyHeight">-2000</float>

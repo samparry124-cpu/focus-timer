@@ -2,6 +2,7 @@
 -- and rooms are only fitted out around the runner, a little each frame.
 local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Shared")
 local City = require(Shared:WaitForChild("City"))
+local Climb = require(script.Parent.Climb)
 local Course = require(script.Parent.Course)
 local Furniture = require(script.Parent.Furniture)
 local Kit = require(script.Parent.Kit)
@@ -18,34 +19,38 @@ local function rgb(r, g, b)
 	return Color3.fromRGB(r, g, b)
 end
 local N = Kit.Neon
+-- Walls are dark and floors pale: the eye has to find an edge at a full run.
 local STYLES = {
-	stacks = { wall = rgb(92, 72, 76), material = M.Brick, roof = rgb(70, 66, 82), neon = { N[4], N[1] }, windows = { 1, 2 } },
-	exchange = { wall = rgb(50, 62, 92), material = M.Metal, roof = rgb(56, 66, 92), neon = { N[2], N[3] }, windows = { 3, 4 } },
-	market = { wall = rgb(78, 58, 84), material = M.Concrete, roof = rgb(66, 60, 84), neon = { N[1], N[5] }, windows = { 1, 5 } },
-	yard = { wall = rgb(58, 74, 80), material = M.CorrodedMetal, roof = rgb(62, 70, 78), neon = { N[3], N[4] }, windows = { 2, 3 } },
+	stacks = { wall = rgb(116, 90, 92), material = M.Brick, roof = rgb(164, 152, 148), neon = { N[4], N[1] }, windows = { 1, 2 } },
+	exchange = { wall = rgb(66, 82, 120), material = M.Metal, roof = rgb(146, 158, 182), neon = { N[2], N[3] }, windows = { 3, 4 } },
+	market = { wall = rgb(102, 76, 108), material = M.Concrete, roof = rgb(162, 146, 168), neon = { N[1], N[5] }, windows = { 1, 5 } },
+	yard = { wall = rgb(76, 98, 104), material = M.CorrodedMetal, roof = rgb(146, 160, 158), neon = { N[3], N[4] }, windows = { 2, 3 } },
 }
 local ROOMS = {
-	apartment = { wall = rgb(150, 124, 120), floor = rgb(118, 86, 66), material = M.WoodPlanks, light = rgb(255, 206, 150), rug = rgb(104, 50, 72) },
-	hideout = { wall = rgb(84, 104, 112), floor = rgb(70, 72, 84), material = M.Concrete, light = rgb(150, 240, 220), rug = rgb(40, 92, 98) },
-	office = { wall = rgb(122, 134, 158), floor = rgb(64, 74, 96), material = M.Fabric, light = rgb(206, 226, 255), rug = rgb(54, 62, 84) },
-	gallery = { wall = rgb(200, 198, 208), floor = rgb(168, 166, 176), material = M.Marble, light = rgb(244, 236, 255), rug = rgb(96, 88, 110) },
-	greenhouse = { wall = rgb(104, 120, 104), floor = rgb(92, 84, 74), material = M.Cobblestone, light = rgb(214, 176, 255), rug = rgb(50, 92, 66) },
-	laundry = { wall = rgb(164, 184, 192), floor = rgb(140, 156, 162), material = M.SmoothPlastic, light = rgb(206, 240, 255), rug = rgb(88, 130, 146) },
-	servers = { wall = rgb(56, 66, 88), floor = rgb(44, 50, 66), material = M.DiamondPlate, light = rgb(110, 190, 255), rug = rgb(34, 40, 56) },
-	workshop = { wall = rgb(112, 104, 100), floor = rgb(78, 76, 80), material = M.Concrete, light = rgb(255, 220, 176), rug = rgb(62, 58, 62) },
-	arcade = { wall = rgb(70, 54, 104), floor = rgb(46, 36, 72), material = M.Fabric, light = rgb(226, 110, 255), rug = rgb(84, 40, 104) },
-	noodles = { wall = rgb(138, 84, 70), floor = rgb(96, 64, 56), material = M.WoodPlanks, light = rgb(255, 176, 120), rug = rgb(128, 48, 48) },
+	apartment = { wall = rgb(132, 104, 104), floor = rgb(172, 132, 100), material = M.WoodPlanks, light = rgb(255, 206, 150), rug = rgb(104, 50, 72) },
+	hideout = { wall = rgb(76, 96, 106), floor = rgb(138, 140, 148), material = M.Concrete, light = rgb(150, 240, 220), rug = rgb(40, 92, 98) },
+	office = { wall = rgb(84, 96, 126), floor = rgb(132, 144, 168), material = M.Fabric, light = rgb(206, 226, 255), rug = rgb(54, 62, 84) },
+	gallery = { wall = rgb(146, 142, 164), floor = rgb(212, 208, 216), material = M.Marble, light = rgb(244, 236, 255), rug = rgb(96, 88, 110) },
+	greenhouse = { wall = rgb(82, 102, 88), floor = rgb(154, 146, 130), material = M.Cobblestone, light = rgb(214, 176, 255), rug = rgb(50, 92, 66) },
+	laundry = { wall = rgb(114, 140, 154), floor = rgb(194, 204, 208), material = M.SmoothPlastic, light = rgb(206, 240, 255), rug = rgb(88, 130, 146) },
+	servers = { wall = rgb(52, 62, 84), floor = rgb(116, 124, 144), material = M.DiamondPlate, light = rgb(110, 190, 255), rug = rgb(34, 40, 56) },
+	workshop = { wall = rgb(96, 86, 82), floor = rgb(152, 148, 144), material = M.Concrete, light = rgb(255, 220, 176), rug = rgb(62, 58, 62) },
+	arcade = { wall = rgb(70, 52, 108), floor = rgb(120, 104, 160), material = M.Fabric, light = rgb(226, 110, 255), rug = rgb(84, 40, 104) },
+	noodles = { wall = rgb(120, 62, 52), floor = rgb(166, 122, 96), material = M.WoodPlanks, light = rgb(255, 176, 120), rug = rgb(128, 48, 48) },
 }
 
 local byPlot = {}
 for _, plot in City.plots do
-	byPlot[plot] = { boxes = {}, zips = {}, exits = {} }
+	byPlot[plot] = { boxes = {}, zips = {}, pipes = {}, exits = {} }
 end
 for _, b in City.boxes do
 	table.insert(byPlot[b.plot].boxes, b)
 end
 for _, z in City.zips do
 	table.insert(byPlot[z.plot].zips, z)
+end
+for _, p in City.pipes do
+	table.insert(byPlot[p.plot].pipes, p)
 end
 for _, l in City.links do
 	if l.edge then
@@ -67,10 +72,11 @@ local function shellOf(ctx, plot)
 		local half, wide = if k % 2 == 0 then plot.hz else plot.hx, if k % 2 == 0 then w else d
 		local face = CFrame.new(plot.x, 0, plot.z) * CFrame.Angles(0, k * math.pi / 2, 0) * CFrame.new(0, 0, -half)
 		Kit.glow(ctx.base, "Trim", face * CFrame.new(0, top - 1.1, -0.08), Vector3.new(wide, 0.25, 0.2), neon)
-		for y = plot.y - 14, City.street + 14, -15 do
+		-- On a skyscraper the lit strips line up with the windows over the units.
+		for y = plot.y - (if plot.tall then 8.5 else 14), City.street + 14, -15 do
 			local run = Kit.between(rng, 0.2, 0.8) * wide
 			local color = Kit.Windows[Kit.pick(rng, style.windows)]
-			Kit.glow(ctx.base, "Lit", face * CFrame.new(Kit.between(rng, -0.46, 0.46) * (wide - run), y, -0.06), Vector3.new(run, 4, 0.16), color:Lerp(C.dark, Kit.between(rng, 0.1, 0.6)))
+			Kit.glow(ctx.base, "Lit", face * CFrame.new(Kit.between(rng, -0.46, 0.46) * (wide - run), y, -0.06), Vector3.new(run, 4, 0.16), color:Lerp(C.dark, Kit.between(rng, 0, 0.5)))
 		end
 	end
 	for _, b in byPlot[plot].boxes do
@@ -102,7 +108,16 @@ local function shellOf(ctx, plot)
 	end
 	-- Orange marks every way off a roof, and is used for nothing else.
 	for _, l in byPlot[plot].exits do
-		local at = l.edge * CFrame.new(if l.kind == "walkway" then 0 else 7, 0, 0)
+		local at = l.edge * CFrame.new(l.x, 0, 0)
+		if l.zip then
+			-- A mark under the near end of a washing line.
+			local near = if (l.zip.a - l.edge.Position).Magnitude < (l.zip.b - l.edge.Position).Magnitude then l.zip.a else l.zip.b
+			at *= CFrame.new(0, 0, math.max(l.edge:PointToObjectSpace(near).Z + 2, 3))
+			for _, s in { -1, 1 } do
+				Kit.glow(ctx.base, "Exit", at * CFrame.new(s * 1, 0.05, 0) * CFrame.Angles(0, -s * 0.8, 0), Vector3.new(3.2, 0.1, 0.7), C.guide)
+			end
+			continue
+		end
 		Kit.glow(ctx.base, "Exit", at * CFrame.new(0, 0.03, 0.5), Vector3.new(8, 0.1, 1), C.guide)
 		Kit.glow(ctx.base, "Exit", at * CFrame.new(0, -0.3, -0.1), Vector3.new(8, 0.5, 0.2), C.guide)
 	end
@@ -200,13 +215,14 @@ local function roof(ctx, plot, y, upper)
 	local function clear(x, z, r)
 		return not vent or math.max(math.abs(plot.x + x - vent.X), math.abs(plot.z + z - vent.Z)) > 7.5 + r
 	end
+	Course.border(ctx.base, top, w, d)
 	-- Panel seams stop short of the hatch.
 	for i = -2, 2 do
 		if clear(0, i * d / 6, 0) then
-			Kit.part(ctx.detail, "Seam", top * CFrame.new(0, 0.01, i * d / 6), Vector3.new(w, 0.03, 0.14), C.dark)
+			Kit.part(ctx.detail, "Seam", top * CFrame.new(0, 0.01, i * d / 6), Vector3.new(w - 5, 0.03, 0.2), C.metal)
 		end
 		if clear(i * w / 6, 0, 0) then
-			Kit.part(ctx.detail, "Seam", top * CFrame.new(i * w / 6, 0.01, 0), Vector3.new(0.14, 0.03, d), C.dark)
+			Kit.part(ctx.detail, "Seam", top * CFrame.new(i * w / 6, 0.01, 0), Vector3.new(0.2, 0.03, d - 5), C.metal)
 		end
 	end
 	for _ = 1, 3 do
@@ -216,7 +232,15 @@ local function roof(ctx, plot, y, upper)
 		end
 	end
 	local s = if plot.index % 2 == 0 then 1 else -1
-	Course.lamp(ctx, top, s * w / 2, s * d * 0.3, s, Kit.Windows[Kit.pick(rng, style.windows)]:Lerp(C.white, 0.4))
+	Course.flood(ctx, top, s * (w / 2 + 0.6), s * d * 0.3, if plot.index % 3 == 0 then rgb(255, 232, 198) else rgb(216, 232, 255))
+	if plot.tall then
+		-- A landing pad for the helicopters.
+		Kit.column(ctx.base, "Pad", top * CFrame.new(0, 0.03, 0), 9.5, 0.05, C.paint)
+		Kit.column(ctx.base, "Pad", top * CFrame.new(0, 0.05, 0), 8.6, 0.05, rgb(70, 84, 112), M.Concrete)
+		for x = -1, 1 do
+			Kit.part(ctx.base, "Pad", top * CFrame.new(x * 2.6, 0.08, 0), Vector3.new(if x == 0 then 4 else 1.3, 0.05, if x == 0 then 1.3 else 9), C.paint)
+		end
+	end
 	-- Corner posts and ledges give the upper walls some depth.
 	for k = 0, 3 do
 		local turn = CFrame.Angles(0, k * math.pi / 2, 0)
@@ -236,7 +260,7 @@ local function signs(ctx, plot)
 	local rng, style = ctx.rng, STYLES[plot.district]
 	local put = 0
 	for k, side in { "north", "west", "south", "east" } do
-		if put < 2 and Kit.chance(rng, if plot.district == "market" then 0.6 else 0.35) then
+		if put < 2 and not plot.climbs[side] and not plot.tall and Kit.chance(rng, if plot.district == "market" then 0.6 else 0.35) then
 			put += 1
 			local half = if k % 2 == 1 then plot.hz else plot.hx
 			local face = CFrame.new(plot.x, plot.y, plot.z) * CFrame.Angles(0, (k - 1) * math.pi / 2, 0) * CFrame.new(0, 0, -half)
@@ -247,22 +271,6 @@ local function signs(ctx, plot)
 			else
 				Signs.wide(ctx, face * CFrame.new(0, -11, -1.4), 30, 8, neon)
 			end
-		end
-	end
-end
-
--- Lines of washing between poles, over the heads of anyone running under.
-local function washing(ctx, plot, y)
-	local rng = ctx.rng
-	local top = CFrame.new(plot.x, y, plot.z)
-	for _, s in { -1, 1 } do
-		Kit.part(ctx.base, "Pole", top * CFrame.new(s * 15, 6, 15), Vector3.new(0.35, 12, 0.35), C.metal, M.Metal)
-	end
-	Kit.part(ctx.detail, "Line", top * CFrame.new(0, 11.8, 15), Vector3.new(30, 0.08, 0.08), C.dark)
-	for x = -12, 12, 3 do
-		if Kit.chance(rng, 0.75) then
-			local h = Kit.between(rng, 1.4, 2.4)
-			Kit.part(ctx.detail, "Cloth", top * CFrame.new(x, 11.7 - h / 2, 15), Vector3.new(Kit.between(rng, 1.4, 2.4), h, 0.1), Kit.pick(rng, N):Lerp(C.white, 0.5):Lerp(C.dark, 0.35), M.Fabric)
 		end
 	end
 end
@@ -288,6 +296,8 @@ local function dress(ctx, plot)
 			Course.fan(ctx, b)
 		elseif b.kind == "barrier" then
 			Course.duct(ctx, b)
+		elseif Climb[b.kind] then
+			Climb[b.kind](ctx, b)
 		elseif b.kind == "guide" then
 			if b.size.Z > 10 then
 				Course.wall(ctx, b)
@@ -297,16 +307,17 @@ local function dress(ctx, plot)
 		end
 	end
 	for _, z in mine.zips do
-		Course.cable(ctx, z)
+		Course.line(ctx, z)
+	end
+	for _, p in mine.pipes do
+		Climb.pipe(ctx, p)
 	end
 	if plot.theme then
 		room(ctx, plot)
 		roof(ctx, plot, plot.y + City.roof, true)
 	else
 		roof(ctx, plot, plot.y, false)
-		if plot.district == "stacks" and plot.index % 2 == 0 then
-			washing(ctx, plot, plot.y)
-		elseif plot.district == "market" and plot.index % 2 == 0 then
+		if plot.district == "market" and plot.index % 2 == 0 then
 			lanterns(ctx, plot, plot.y)
 		end
 	end

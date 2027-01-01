@@ -16,6 +16,7 @@ local FOR_STATE = {
 	WallRun = "run",
 	Climb = "climb",
 	Mantle = "climb",
+	Pipe = "climb",
 	Slide = "jump",
 	Zip = "fall",
 }

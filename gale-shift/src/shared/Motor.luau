@@ -56,6 +56,15 @@ local T = {
 	zipReach = 3,
 	zipHang = 6,
 	zipMax = 55,
+	zipClimb = 36, -- the clip winds itself up a line that slopes the other way
+
+	pipeReach = 2.9, -- from the runner's middle to the pipe
+	pipeSide = 2.2,
+	pipeHold = 1.5,
+	pipeClimb = 22,
+	pipeSurge = 38, -- each press of jump is a quick pull upwards
+	pipeDown = 18,
+	pipeSlide = 36,
 
 	draftAccel = 260,
 	draftMax = 42,
@@ -77,10 +86,11 @@ local function unit(v)
 	return if v.Magnitude > 1e-4 then v.Unit else ZERO
 end
 
-function Motor.new(boxes, zips, killY)
+function Motor.new(boxes, zips, killY, pipes)
 	local self = setmetatable({}, Motor)
 	self.world = World.new(boxes)
 	self.zips = zips or {}
+	self.pipes = pipes or {}
 	self.killY = killY or -math.huge
 	self:reset(ZERO)
 	return self
@@ -94,7 +104,7 @@ function Motor:reset(pos)
 	self.wallBox, self.climbBox = nil, nil
 	self.wallNormal, self.wallSide = ZERO, 0
 	self.cling, self.clinging = 0, false
-	self.zipCooldown, self.rising = 0, false
+	self.zipCooldown, self.pipeCooldown, self.rising = 0, 0, false
 	self.stamina, self.exhausted, self.sprinting, self.restIn = 1, false, false, 0
 	self.events = {}
 	self.near = {}
@@ -185,14 +195,15 @@ function Motor:resetWalls()
 	self.cling = T.clingTime
 end
 
--- Look for a ledge just ahead whose top is within `reach` of the feet.
-function Motor:tryLedge(dir, reach)
+-- Look for a ledge just ahead whose top is within `reach` of the feet. `out` is how
+-- much further off the wall than usual the runner is.
+function Motor:tryLedge(dir, reach, out)
 	if dir.Magnitude < 0.5 then
 		return false
 	end
-	local probe = self.pos + dir * (T.radius + 0.9)
+	local probe = self.pos + dir * (T.radius + 0.9 + (out or 0))
 	local hit, inside = World.ray(self.near, probe + UP * reach, -UP, reach - T.stepHeight)
-	if inside or not hit or hit.normal.Y < 0.7 then
+	if inside or not hit or hit.normal.Y < 0.7 or hit.box.kind == "hoist" then
 		return false
 	end
 	local to = Vector3.new(probe.X, hit.point.Y + 0.05, probe.Z) + dir * 0.3
@@ -245,7 +256,7 @@ function Motor:tryClimb(input)
 		return false
 	end
 	local hit = World.ray(self.near, self.pos + UP * 3, input.look, T.radius + 1)
-	if not hit or math.abs(hit.normal.Y) > 0.2 or hit.box == self.climbBox then
+	if not hit or math.abs(hit.normal.Y) > 0.2 or hit.box == self.climbBox or hit.box.kind == "hoist" then
 		return false
 	end
 	local n = unit(flat(hit.normal))
@@ -261,7 +272,13 @@ function Motor:tryClimb(input)
 	return true
 end
 
-function Motor:tryZip()
+-- A washing line hangs in a shallow curve. Where it is a fraction `k` of the way along.
+function Motor.onLine(z, k)
+	return z.a:Lerp(z.b, k) - UP * ((z.sag or 0) * 4 * k * (1 - k))
+end
+
+-- Lines can be ridden both ways: towards whichever end the runner is looking at.
+function Motor:tryZip(input)
 	if self.zipCooldown > 0 then
 		return false
 	end
@@ -269,14 +286,43 @@ function Motor:tryZip()
 	for _, z in self.zips do
 		local ab = z.b - z.a
 		local len = ab.Magnitude
-		local dir = ab / len
-		local s = math.clamp((hands - z.a):Dot(dir), 0, len)
-		if s < len - 6 and (z.a + dir * s - hands).Magnitude < T.zipReach then
-			self.zip = { a = z.a, dir = dir, len = len, s = s, speed = math.max(self.vel:Dot(dir), 20) }
-			self:resetWalls()
-			self:set("Zip")
-			self:emit("zip")
-			return true
+		local k = math.clamp((hands - z.a):Dot(ab) / (len * len), 0, 1)
+		if (Motor.onLine(z, k) - hands).Magnitude < T.zipReach then
+			local facing = input.look:Dot(unit(flat(ab)))
+			local way = if facing > 0 then 1 else -1
+			local left = if way > 0 then (1 - k) * len else k * len
+			if left > 6 and math.abs(facing) > 0.25 then
+				self.zip = { line = z, way = way, len = len, k = k, speed = math.max(self.vel:Dot(ab / len) * way, 20) }
+				self:resetWalls()
+				self:set("Zip")
+				self:emit("zip")
+				return true
+			end
+		end
+	end
+	return false
+end
+
+-- A pipe is { foot, top, n }: its lowest point, the height it ends at, and the way out
+-- from the wall it is fixed to.
+-- On foot, only walking squarely into one takes hold of it.
+function Motor:tryPipe(input, onFoot)
+	if self.pipeCooldown > 0 then
+		return false
+	end
+	local wish = unit(input.move)
+	for _, p in self.pipes do
+		local d = flat(p.foot - self.pos)
+		if d.Magnitude < 4 and wish:Dot(p.n) < (if onFoot then -0.75 else -0.3) and self.pos.Y + 3 > p.foot.Y and self.pos.Y < p.top - 2 then
+			local off = -d:Dot(p.n)
+			if off > -0.5 and off < (if onFoot then 1.8 else T.pipeReach) and (d + p.n * off).Magnitude < (if onFoot then 1.2 else T.pipeSide) then
+				self.pipe = p
+				self:resetWalls()
+				self.vel = UP * math.clamp(self.vel.Y, T.pipeClimb, T.pipeSurge)
+				self:set("Pipe")
+				self:emit("pipe")
+				return true
+			end
 		end
 	end
 	return false
@@ -387,7 +433,7 @@ function Motor:stepGround(dt, input)
 	end
 	self.vel = dir * speed
 
-	if not self.low and wish.Magnitude > 0.5 and self:tryLedge(wish, T.vaultReach) then
+	if not self.low and wish.Magnitude > 0.5 and (self:tryPipe(input, true) or self:tryLedge(wish, T.vaultReach)) then
 		return
 	end
 	self:move(dt)
@@ -466,14 +512,16 @@ function Motor:stepAir(dt, input)
 	end
 	self.vel = h + UP * vy
 
-	if self:tryZip() then
+	if self:tryZip(input) then
 		return
 	end
 	local wish = unit(input.move)
 	if vy < 30 and wish:Dot(input.look) > 0.3 and self:tryLedge(wish, T.ledgeReach) then
 		return
 	end
-	if self:tryWallRun(input) or self:tryClimb(input) then
+	-- Not in the instant after a ledge grab, or the wall behind a narrow ledge would
+	-- carry the runner straight off the end of it.
+	if self:tryPipe(input) or self.coyote <= 0 and (self:tryWallRun(input) or self:tryClimb(input)) then
 		return
 	end
 
@@ -583,18 +631,86 @@ function Motor:stepMantle(dt)
 	end
 end
 
+function Motor:leavePipe()
+	self.pipeCooldown = 0.35
+	self.coyote, self.rising = 0, false
+	self:set("Air")
+end
+
+-- Forwards climbs, back climbs down, crouch slides down, and jump is a quick pull up.
+-- Look along the wall or away from it and jump to leap that way.
+function Motor:stepPipe(dt, input)
+	local p = self.pipe
+	local n, look = p.n, input.look
+	local away = look:Dot(n)
+	if self.jumpBuffer > 0 then
+		local along = look - n * away
+		if away > 0.2 then
+			self.pipeCooldown, self.wallNormal = 0.35, n
+			self.vel = ZERO
+			self:wallJump(input)
+			return
+		elseif along.Magnitude > 0.6 then
+			self.pipeCooldown = 0.35
+			self.vel = along.Unit * 22 + n * 3
+			self:jumpUp(T.jump)
+			return
+		end
+		self.jumpBuffer = 0
+		self.vel = UP * T.pipeSurge
+	end
+	local into = -unit(input.move):Dot(n)
+	local vy = self.vel.Y
+	if input.crouch then
+		vy = -T.pipeSlide
+	elseif away > 0.2 then
+		vy = 0 -- turned round: hang on and line up the leap
+	elseif into > 0.3 then
+		vy = if vy > T.pipeClimb then math.max(vy - 50 * dt, T.pipeClimb) else math.min(vy + 150 * dt, T.pipeClimb)
+		if self:tryLedge(-n, T.ledgeReach, T.pipeHold - 0.8) then
+			return
+		end
+	else
+		vy = if into < -0.3 then -T.pipeDown else 0
+	end
+	local y = self.pos.Y + vy * dt
+	if y > p.top - 2.2 then
+		y, vy = math.max(p.top - 2.2, self.pos.Y), 0
+	end
+	self.vel = UP * vy
+	local at = flat(self.pos):Lerp(flat(p.foot) + n * T.pipeHold, math.min(14 * dt, 1))
+	self.pos = at + UP * y
+	if vy < 0 then
+		local floor = self:ground(T.stepHeight, 0)
+		if floor then
+			self.pipeCooldown = 0.35
+			self.vel = ZERO
+			self:land(floor)
+			return
+		end
+	end
+	if y + 3 < p.foot.Y then
+		self:leavePipe()
+	end
+end
+
 function Motor:stepZip(dt)
 	local z = self.zip
-	z.speed = math.min(z.speed + 35 * dt, T.zipMax)
-	z.s += z.speed * dt
-	self.vel = z.dir * z.speed
-	self.pos = z.a + z.dir * math.min(z.s, z.len) - UP * T.zipHang
+	local line = z.line
+	local from = Motor.onLine(line, z.k)
+	local slope = (line.b.Y - line.a.Y) / z.len * z.way
+	local cap = T.zipMax + (T.zipClimb - T.zipMax) * math.clamp(slope * 3, 0, 1)
+	z.speed = if z.speed > cap then math.max(z.speed - 60 * dt, cap) else math.min(z.speed + 35 * dt, cap)
+	z.k = math.clamp(z.k + z.way * z.speed * dt / z.len, 0, 1)
+	local at = Motor.onLine(line, z.k)
+	self.vel = unit(at - from) * z.speed
+	self.pos = at - UP * T.zipHang
 	if self.jumpBuffer > 0 then
 		self.zipCooldown = 0.5
 		self:jumpUp(26)
-	elseif z.s >= z.len then
+	elseif z.k == 0 or z.k == 1 then
 		self.zipCooldown = 0.5
-		self.vel, self.coyote = flat(self.vel), 0
+		self.vel, self.coyote = unit(flat(line.b - line.a)) * z.way * math.min(z.speed, 42), 0
 		self:set("Air")
 	end
 end
@@ -623,7 +739,7 @@ function Motor:step(dt, input)
 	end
 	self.time += dt
 	self.stateTime += dt
-	for _, k in { "jumpBuffer", "coyote", "rollBuffer", "stun", "zipCooldown" } do
+	for _, k in { "jumpBuffer", "coyote", "rollBuffer", "stun", "zipCooldown", "pipeCooldown" } do
 		self[k] = math.max(self[k] - dt, 0)
 	end
 	self.turning = math.max((self.turning or 0) - dt, 0)

@@ -4,8 +4,8 @@ local Kit = require(script.Parent.Kit)
 
 local Sky = { lightning = true, onThunder = nil }
 
-local AMBIENT = Color3.fromRGB(84, 88, 128)
-local OUTDOOR = Color3.fromRGB(96, 98, 148)
+local AMBIENT = Color3.fromRGB(122, 126, 160)
+local OUTDOOR = Color3.fromRGB(142, 144, 188)
 local FLASH = Color3.fromRGB(190, 200, 255)
 
 local function effect(class, parent, props)
@@ -24,8 +24,8 @@ local nextStrike, flash, thunderAt = 6, 0, nil
 function Sky.start(camera)
 	Lighting.ClockTime = 0.4
 	Lighting.GeographicLatitude = 25
-	Lighting.Brightness = 2
-	Lighting.ExposureCompensation = 0.3
+	Lighting.Brightness = 2.8
+	Lighting.ExposureCompensation = 0.55
 	Lighting.Ambient = AMBIENT
 	Lighting.OutdoorAmbient = OUTDOOR
 	Lighting.ColorShift_Top = Color3.fromRGB(90, 120, 200)
@@ -34,16 +34,16 @@ function Sky.start(camera)
 	Lighting.GlobalShadows = true
 	effect("Sky", Lighting, { StarCount = 0, CelestialBodiesShown = false })
 	effect("Atmosphere", Lighting, {
-		Density = 0.34,
+		Density = 0.3,
 		Offset = 0.1,
-		Color = Color3.fromRGB(112, 84, 168),
-		Decay = Color3.fromRGB(40, 64, 128),
+		Color = Color3.fromRGB(132, 112, 186),
+		Decay = Color3.fromRGB(62, 84, 148),
 		Glare = 0,
-		Haze = 2,
+		Haze = 1.7,
 	})
-	effect("Clouds", workspace.Terrain, { Cover = 0.86, Density = 0.75, Color = Color3.fromRGB(104, 82, 142) })
-	effect("BloomEffect", Lighting, { Intensity = 0.75, Size = 30, Threshold = 1.05 })
-	color = effect("ColorCorrectionEffect", Lighting, { Contrast = 0.16, Saturation = 0.14, TintColor = Color3.fromRGB(240, 244, 255) })
+	effect("Clouds", workspace.Terrain, { Cover = 0.86, Density = 0.75, Color = Color3.fromRGB(132, 112, 172) })
+	effect("BloomEffect", Lighting, { Intensity = 0.6, Size = 26, Threshold = 1.2 })
+	color = effect("ColorCorrectionEffect", Lighting, { Contrast = 0.08, Saturation = 0.14, TintColor = Color3.fromRGB(240, 244, 255) })
 	depth = effect("DepthOfFieldEffect", Lighting, { FarIntensity = 0.12, NearIntensity = 0, FocusDistance = 60, InFocusRadius = 120 })
 	for i = 1, 14 do
 		bolt[i] = Kit.glow(camera, "Bolt", CFrame.new(0, -500, 0), Vector3.new(1.6, 1.6, 30), Color3.fromRGB(214, 222, 255), 1)

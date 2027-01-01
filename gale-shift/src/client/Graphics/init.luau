@@ -1,6 +1,7 @@
 -- Everything you see that is not the runner. Each client builds only the course
 -- it is playing, so the city can be dense without costing other players anything.
 local Course = require(script.Course)
+local Heli = require(script.Heli)
 local Kit = require(script.Kit)
 local Rain = require(script.Rain)
 local Skyline = require(script.Skyline)
@@ -28,6 +29,7 @@ local function applyTier()
 	local tier = Graphics.tier
 	Rain.setTier(tier)
 	Sky.setTier(tier)
+	Heli.setTier(tier)
 	if current then
 		current.detail.Parent = if tier >= 2 then current.root else nil
 		for _, light in current.lights do
@@ -46,6 +48,7 @@ function Graphics.start(tier)
 	Sky.start(workspace.CurrentCamera)
 	Rain.start()
 	Traffic.start(Random.new(7))
+	Heli.start()
 end
 
 function Graphics.setTier(tier)
@@ -152,6 +155,7 @@ function Graphics.update(dt, eye, look, vel, origin, world)
 	Rain.update(clock, step, eye, vel, world)
 	Sky.update(clock, step, eye, look)
 	Traffic.update(clock, step, eye, origin, current ~= nil and current.town ~= nil)
+	Heli.update(clock, step, eye, world, current ~= nil and current.town ~= nil)
 	if current then
 		for _, fn in current.animators do
 			fn(clock, step, eye)

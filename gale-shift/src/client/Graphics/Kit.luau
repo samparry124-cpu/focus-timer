@@ -11,6 +11,7 @@ Kit.Colors = {
 	concrete = Color3.fromRGB(74, 78, 98),
 	glass = Color3.fromRGB(16, 24, 42),
 	white = Color3.fromRGB(226, 238, 255),
+	paint = Color3.fromRGB(246, 244, 232), -- lines painted on floors
 	red = Color3.fromRGB(255, 46, 58),
 }
 Kit.Neon = {

@@ -312,5 +312,69 @@ for seed = 1, 60 do
 end
 check("random play never clips or explodes", bad == nil, bad)
 
+-- Washing lines and pipes, on a bare wall with a line strung off to one side.
+do
+	local CFrame = require("@lune/roblox").CFrame
+	local north, south = Vector3.new(0, 0, -1), Vector3.new(0, 0, 1)
+	local wall = { kind = "tower", cf = CFrame.new(0, 20, -10), size = Vector3.new(40, 40, 10), solid = true }
+	local floor = { kind = "tower", cf = CFrame.new(0, -1, 20), size = Vector3.new(200, 2, 60), solid = true }
+	local line = { a = Vector3.new(60, 9, 0), b = Vector3.new(60, 49, -80), sag = 3 }
+	local function go(at, look, seconds, keys, state)
+		local m = Motor.new({ wall, floor }, { line }, -50, { { foot = Vector3.new(0, 1, -4.3), top = 40, n = south } })
+		m:reset(at)
+		m.seen = {}
+		local held = false
+		for i = 1, seconds / DT do
+			local k = keys(i * DT, m)
+			m:step(DT, {
+				look = k.look or look, move = k.move or look, sprint = false, jump = k.jump == true, crouch = k.crouch == true,
+				jumpPressed = k.jump == true and not held, crouchPressed = false, turnPressed = false,
+			})
+			held = k.jump == true
+			m.seen[m.state] = true
+			m.highest = math.max(m.highest or 0, m.pos.Y)
+			if state and m.state == state then
+				return m, i * DT
+			end
+		end
+		return m
+	end
+	local hop = function(t)
+		return { jump = t > 0.05 and t < 0.3 }
+	end
+	local function onTop(_, m)
+		return { move = if m.pos.Y > 38 then Vector3.new() else nil }
+	end
+	local up = go(Vector3.new(60, 0.1, 3), north, 4, hop)
+	check("a washing line carries you up it", up.seen.Zip and up.highest > 40, string.format("to %.1f", up.highest))
+	local down = go(Vector3.new(60, 42, -77), south, 2.6, function()
+		return {}
+	end)
+	check("and back down", down.seen.Zip and math.abs(down.pos.Y) < 1, tostring(down.pos))
+
+	local foot = Vector3.new(0, 0.1, -1)
+	local top = go(foot, north, 4, onTop)
+	check("walking into a pipe climbs it to the roof", top.seen.Pipe and top.pos.Y > 39, tostring(top.pos))
+	local _, slow = go(foot, north, 4, function()
+		return {}
+	end, "Mantle")
+	local _, fast = go(foot, north, 4, function(t)
+		return { jump = t % 0.3 < DT }
+	end, "Mantle")
+	check("pulling with jump is quicker", slow and fast and fast < slow - 0.2, string.format("%.2f against %.2f", fast or 0, slow or 0))
+	local hang = go(foot, north, 2, function(t)
+		return { move = if t > 0.8 then Vector3.new() else nil }
+	end)
+	check("letting go of the keys holds on", hang.state == "Pipe" and hang.vel.Magnitude == 0)
+	local slid = go(foot, north, 2, function(t)
+		return { crouch = t > 0.8, move = if t > 0.8 then Vector3.new() else nil }
+	end)
+	check("slide drops to the bottom without a hard landing", slid.state == "Ground" and slid.pos.Y < 0.5 and slid.stun == 0)
+	local away = go(foot, north, 1.5, function(t)
+		return { look = if t > 0.8 then south else nil, move = if t > 0.8 then south else nil, jump = t > 0.9 and t < 0.92 }
+	end)
+	check("turn round and jump leaps off it", away.pos.Z > 6, tostring(away.pos))
+end
+
 print(if failed == 0 then "\nAll passed" else "\n" .. failed .. " failed")
 process.exit(if failed == 0 then 0 else 1)

@@ -36,7 +36,7 @@ Progress.Jobs = {
 	{ id = "vault", text = "Vault %d times", goal = 10 },
 	{ id = "slide", text = "Slide %d times", goal = 10 },
 	{ id = "roll", text = "Roll out of %d long drops", goal = 3 },
-	{ id = "zip", text = "Ride %d cables", goal = 4 },
+	{ id = "zip", text = "Ride %d washing lines", goal = 4 },
 	{ id = "medals", text = "Earn %d medals", goal = 2 },
 	{ id = "trials", text = "Finish %d time trials in the city", goal = 3 },
 	{ id = "flow", text = "Score %d flow in one run", goal = 900, single = true },
